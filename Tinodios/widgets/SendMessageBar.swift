@@ -397,6 +397,12 @@ class SendMessageBar: UIView {
         sendButton.accessibilityIdentifier = "l2.chat.send"
         sendButton.accessibilityLabel = "Отправить"
         inputField.accessibilityIdentifier = "l2.chat.input"
+        // L2_UI1129: аппаратная клавиатура (iPad/Mac) — Enter отправляет, Shift+Enter — новая строка.
+        inputField.l2SendOnEnter = { [weak self] in
+            guard let self = self else { return }
+            let msg = self.inputField.actualText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if self.audioLocked || !msg.isEmpty { self.send(self.sendButton) }
+        }
         attachButton.isHidden = !Linia2Config.shared.feature("attachments")   // LINIA2: флаг вложений
         horizontalSliderView.alpha = 0.9
         verticalSliderView.alpha = 0.9

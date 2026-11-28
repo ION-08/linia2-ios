@@ -58,6 +58,7 @@ class ImagePreviewController: UIViewController, UIScrollViewDelegate {
             sendImageBar.togglePreviewBar(with: content.pendingMessagePreview)
             // Hide [Save image] button.
             navigationItem.rightBarButtonItem = nil
+            l2InstallPreviewBack()   // L2_UI1129: предпросмотр перед отправкой — «Назад» / «Отправить»
             // Hide image details panel.
             imageDetailsPanel.bounds = CGRect()
         case .rawdata(let bits, let ref):

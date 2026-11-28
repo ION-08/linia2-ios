@@ -62,6 +62,13 @@ class TopicInfoViewController: UITableViewController {
         reloadData()
         // LINIA2: «⋯» — пожаловаться / заблокировать (Linia2Report.swift).
         linia2InstallModerationMenu()
+        // L2_UI1129: имя, ID, логин — «Копировать» долгим нажатием; описание — выделяется.
+        for l in [topicTitleLabel, topicIDLabel, aliasLabel] as [UILabel?] {
+            l?.l2MakeCopyable { [weak l] in l?.text }
+        }
+        for t in [topicDescriptionTextView, topicPrivateTextView] as [UITextView?] where t?.isEditable == false {
+            t?.isSelectable = true
+        }
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)

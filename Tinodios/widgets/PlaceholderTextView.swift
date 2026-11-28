@@ -88,8 +88,42 @@ import UIKit
         if nextResponderOverride != nil {
             return false
         } else {
+            // L2_UI1129: «Вставить» доступно и для картинки/видео/файла в буфере (не только для текста).
+            if action == #selector(paste(_:)), l2PasteHandler != nil, Linia2Paste.hasMedia { return true }
             return super.canPerformAction(action, withSender: sender)
         }
+    }
+
+    // MARK: LINIA2 (1021): вставка вложений и аппаратная клавиатура
+
+    /// Вставка: вложение из буфера → предпросмотр (true — обработано, текст не вставляется).
+    var l2PasteHandler: (() -> Bool)?
+    /// Аппаратная клавиатура (iPad/Mac): Enter — отправить, Shift+Enter — новая строка. nil — как обычно.
+    var l2SendOnEnter: (() -> Void)?
+
+    override func paste(_ sender: Any?) {
+        if Linia2Paste.hasMedia, l2PasteHandler?() == true { return }
+        super.paste(sender)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard l2SendOnEnter != nil else { return super.keyCommands }
+        let send = UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(l2EnterPressed))
+        let newline = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(l2ShiftEnterPressed))
+        if #available(iOS 15.0, *) {
+            send.wantsPriorityOverSystemBehavior = true
+            newline.wantsPriorityOverSystemBehavior = true
+        }
+        return [send, newline] + (super.keyCommands ?? [])
+    }
+
+    @objc private func l2EnterPressed() {
+        if markedTextRange != nil { unmarkText(); return }   // IME: Enter подтверждает слово
+        l2SendOnEnter?()
+    }
+
+    @objc private func l2ShiftEnterPressed() {
+        insertText("\n")
     }
 
     private func setColors() {

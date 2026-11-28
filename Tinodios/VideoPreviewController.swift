@@ -115,6 +115,7 @@ class VideoPreviewController: UIViewController {
             sendVideoBar.replyPreviewDelegate = replyPreviewDelegate
             // Hide [Save video] button.
             navigationItem.rightBarButtonItem = nil
+            l2InstallPreviewBack()   // L2_UI1129: предпросмотр перед отправкой — «Назад» / «Отправить»
             // Hide image details panel.
             //imageDetailsPanel.bounds = CGRect()
             break
@@ -167,6 +168,7 @@ class VideoPreviewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        spinner?.l2UsePulse()   // L2_UI1129
         setup()
     }
 

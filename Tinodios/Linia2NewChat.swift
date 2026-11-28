@@ -725,9 +725,7 @@ final class Linia2NewChatViewController: UIViewController, UITableViewDataSource
     }
 
     private func makeLoadingView() -> UIView {
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.color = L2.accent
-        spinner.startAnimating()
+        let spinner = Linia2PulseLine.loader(L2.accent)   // L2_UI1129
         let label = UILabel()
         label.text = "Ищем на сервере…"
         label.font = L2.font(15)
@@ -748,9 +746,7 @@ final class Linia2NewChatViewController: UIViewController, UITableViewDataSource
 
     private func makeLoadingFooter() -> UIView {
         let footer = UIView(frame: CGRect(x: 0, y: 0, width: max(searchTable.bounds.width, 1), height: 56))
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.color = L2.accent
-        spinner.startAnimating()
+        let spinner = Linia2PulseLine.loader(L2.accent)   // L2_UI1129
         let label = UILabel()
         label.text = "Ищем на сервере…"
         label.font = L2.font(14)
@@ -917,12 +913,9 @@ final class Linia2NewChatViewController: UIViewController, UITableViewDataSource
         if let login = Linia2Profile.login, !login.isEmpty {
             text += " Мой логин: @" + login
         }
-        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
-        if let popover = activity.popoverPresentationController {
-            popover.sourceView = shareButton
-            popover.sourceRect = shareButton.bounds
-        }
-        present(activity, animated: true)
+        // L2_SHARE (1021): тот же лист «Поделиться», что для ссылки на звонок (кода приглашения в приложении нет —
+        // текст прежний, без шаблона «ПРИГЛАШЕНИЕ»).
+        Linia2ShareViewController.show(.text(text, link: "https://v2.chat-linia.site"), from: self)
     }
 
     @objc private func copyLoginTapped() {

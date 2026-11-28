@@ -64,6 +64,7 @@ class FilePreviewController: UIViewController, UIScrollViewDelegate {
         }
         sizeLabel.text = sizeString
         self.togglePreviewBar(with: content.pendingMessagePreview)
+        l2InstallPreviewBack()   // L2_UI1129: предпросмотр перед отправкой — «Назад» / «Отправить»
 
         setInterfaceColors()
     }

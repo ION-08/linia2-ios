@@ -533,9 +533,7 @@ extension MessageViewController {
         case "error":
             box = linia2MakeRetryBox()
         default:
-            let spin = UIActivityIndicatorView(style: .medium)
-            spin.color = L2.textSecondary
-            spin.startAnimating()
+            let spin = Linia2PulseLine.loader()   // L2_UI1129: «пульс» при открытии чата
             let l = UILabel()
             l.text = "Загрузка сообщений…"
             l.font = L2.font(15)

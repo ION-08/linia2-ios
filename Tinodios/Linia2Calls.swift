@@ -612,6 +612,7 @@ private final class Linia2CallInfoViewController: UIViewController {
         nameLabel.textAlignment = .center
         nameLabel.numberOfLines = 2
         nameLabel.accessibilityIdentifier = "l2.callinfo.name"
+        nameLabel.l2MakeCopyable { [weak nameLabel] in nameLabel?.text }
         let head = UIStackView(arrangedSubviews: [avatar, nameLabel])
         head.axis = .vertical
         head.alignment = .center
@@ -669,6 +670,7 @@ private final class Linia2CallInfoViewController: UIViewController {
             r.isAccessibilityElement = true
             r.accessibilityLabel = key + ": " + value
             r.accessibilityIdentifier = id + ".row"
+            r.l2MakeCopyable { value }   // L2_UI1129: текст «О звонке» — «Копировать» долгим нажатием
             rows.addArrangedSubview(r)
         }
         row("Тип", item.isVideo ? "Видеозвонок" : "Аудиозвонок", id: "l2.callinfo.type")

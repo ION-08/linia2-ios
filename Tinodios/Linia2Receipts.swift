@@ -122,7 +122,7 @@ final class Linia2ReceiptViewController: UIViewController {
     private let seq: Int
     private let localSent: Date?
     private let stack = UIStackView()
-    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let spinner = Linia2PulseLine.loader(L2.accent)   // L2_UI1129: «пульс» вместо системного индикатора
 
     init(topic: DefaultComTopic, seq: Int, sent: Date?) {
         self.topic = topic
@@ -156,7 +156,6 @@ final class Linia2ReceiptViewController: UIViewController {
         view.addSubview(title)
         view.addSubview(scroll)
         scroll.addSubview(stack)
-        spinner.startAnimating()
         stack.addArrangedSubview(spinner)
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 24),

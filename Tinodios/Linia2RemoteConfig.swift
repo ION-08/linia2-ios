@@ -670,8 +670,9 @@ final class Linia2Failover: TinodeEventListener {
         Linia2Failover.appActive = UIApplication.shared.applicationState != .background
         Connection.linia2ReconnectAllowed = { Linia2Failover.reconnectAllowed }
         let nc = NotificationCenter.default
-        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+        nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Linia2Failover.appActive = true
+            self?.linia2ResetDownClock()   // L2_UI1129: обрыв в фоне — отсчёт 3 с / 10 с заново
             // Возврат в приложение — мгновенная попытка (пауза сброшена), вне главного потока.
             DispatchQueue.global(qos: .userInitiated).async { Cache.tinode.linia2ResumeNow(reason: "active") }
         }
@@ -860,81 +861,157 @@ final class Linia2Failover: TinodeEventListener {
     /// новое подключение не задержалось дольше этого срока.
     static var quietUntil = Date.distantPast
 
+    /// L2_UI1129 (iOS, 1021): с какого момента нет связи (nil — связь есть); плашка — через 3 с, красная — через 10 с.
+    private var downSince: Date?
+    private var bannerTimer: Timer?
+    /// Экран, которому добавлен верхний отступ под плашку (шапка скрыта — список чатов): вернуть при уходе.
+    private weak var insetHost: UIViewController?
+    private var insetAdded: CGFloat = 0
+
+    /// Возврат в приложение: обрыв в фоне не считается «нет связи 10 с» — отсчёт заново.
+    func linia2ResetDownClock() {
+        if downSince != nil { downSince = Date() }
+        updateBanner()
+    }
+
     private func updateBanner() {
-        // LINIA2_NET (1020): плашка — только при реальном отсутствии связи дольше 3 с (было 2 с).
-        let show = Cache.tinode.myUid != nil && Date() >= Linia2Failover.quietUntil
-            && ((!connected && (attemptStarted.map { Date().timeIntervalSince($0) > 3 } ?? true)) || connectedButNotLoggedIn)
-        guard let window = Linia2Root.window else { return }
-        if !show { banner?.removeFromSuperview(); banner = nil; return }
+        // L2_UI1129: тонкая плашка под шапкой (список чатов и чат) — только если связи нет дольше 3 с;
+        // дольше 10 с — красная «Нет соединения»; связь есть — сразу убрать (как в вебе).
+        let down = Cache.tinode.myUid != nil && Date() >= Linia2Failover.quietUntil
+            && (!connected || connectedButNotLoggedIn)
+        bannerTimer?.invalidate(); bannerTimer = nil
+        if !down { downSince = nil } else if downSince == nil { downSince = Date() }
+        let dn = downSince.map { Date().timeIntervalSince($0) } ?? 0
+        if down {
+            // Пока плашка видна — раз в секунду: место (смена экрана/вкладки) и переход к «Нет соединения».
+            let next = dn < 3 ? 3 - dn : min(1, dn < 10 ? 10 - dn : 1)
+            if next > 0 {
+                bannerTimer = Timer.scheduledTimer(withTimeInterval: next + 0.05, repeats: false) { [weak self] _ in self?.updateBanner() }
+            }
+        }
+        let show = down && dn >= 3
+        if !show {
+            banner?.removeFromSuperview(); banner = nil
+            releaseInset()
+            return
+        }
+        let offline = dn >= 10
         let l = banner ?? {
             let l = Linia2ConnectionPill()
             l.accessibilityIdentifier = "l2.connection.status"
             l.translatesAutoresizingMaskIntoConstraints = false
-            window.addSubview(l)
-            NSLayoutConstraint.activate([l.centerXAnchor.constraint(equalTo: window.centerXAnchor),
-                                         l.topAnchor.constraint(equalTo: window.safeAreaLayoutGuide.topAnchor, constant: 4),
-                                         l.heightAnchor.constraint(equalToConstant: 28)])
             banner = l
             return l
         }()
-        // «Подключение…» — с маленькой пульсирующей линией логотипа; «Нет соединения» — без неё.
-        // LINIA2 (1019): идёт переход на резервный маршрут — «Плохое соединение — … резервный канал K из N…».
-        var text = networkOK ? L2T("l2.net.connecting", "Подключение…") : L2T("l2.net.offline", "Нет соединения")
-        if networkOK, let fb = Linia2Transports.shared.fallbackText { text = fb }
-        l.set(text: text, pulse: networkOK)
-        window.bringSubviewToFront(l)
+        // «Подключение…» (жёлтая, с «пульсом»; идёт переход на резервный маршрут — «резервный канал K из N»),
+        // дольше 10 с — «Нет соединения» (красная, без «пульса»).
+        var text = offline ? L2T("l2.net.offline", "Нет соединения") : L2T("l2.net.connecting", "Подключение…")
+        if !offline, networkOK, let fb = Linia2Transports.shared.fallbackText { text = fb }
+        l.set(text: text, offline: offline)
+        place(l)
+    }
+
+    /// Место плашки: под шапкой навигатора на экране (шапка скрыта — под статус-баром, а экрану добавляется
+    /// отступ сверху, чтобы плашка не закрывала заголовок); без навигатора — вверху окна.
+    private func place(_ l: Linia2ConnectionPill) {
+        guard let window = Linia2Root.window else { return }
+        var nav = Linia2Root.visibleNavigator()
+        if nav?.view.window == nil { nav = nil }
+        let host: UIView = nav?.view ?? window
+        let hidden = nav?.isNavigationBarHidden ?? true
+        let anchor = (nav != nil && !hidden) ? nav!.navigationBar.bottomAnchor : host.safeAreaLayoutGuide.topAnchor
+        let key = "\(ObjectIdentifier(host).hashValue)-\(hidden)"
+        if l.superview !== host || l.placedKey != key {
+            l.removeFromSuperview()
+            host.addSubview(l)
+            l.placedKey = key
+            NSLayoutConstraint.activate([l.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                                         l.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+                                         l.topAnchor.constraint(equalTo: anchor)])
+        }
+        host.bringSubviewToFront(l)
+        // Шапка скрыта (список чатов, контакты): содержимое экрана сдвигается вниз на высоту плашки.
+        let top = hidden ? nav?.topViewController : nil
+        if top !== insetHost { releaseInset() }
+        if let vc = top {
+            host.layoutIfNeeded()
+            let h = l.bounds.height
+            if abs(h - insetAdded) > 0.5 || insetHost == nil {
+                vc.additionalSafeAreaInsets.top += h - (insetHost === vc ? insetAdded : 0)
+                insetHost = vc
+                insetAdded = h
+            }
+        }
+    }
+
+    private func releaseInset() {
+        if let vc = insetHost { vc.additionalSafeAreaInsets.top = max(0, vc.additionalSafeAreaInsets.top - insetAdded) }
+        insetHost = nil
+        insetAdded = 0
     }
 }
 
-/// Плашка состояния соединения: [~ импульс] «Подключение…». Тихо, касания проходят насквозь.
+/// L2_UI1129: тонкая плашка соединения во всю ширину под шапкой: [~ «пульс»] «Подключение…» (жёлтая) или
+/// «Нет соединения» (красная). Касания проходят насквозь. Dynamic Type — до двух строк, без обрезания.
 final class Linia2ConnectionPill: UIView {
     private let label = UILabel()
     private let pulse = Linia2PulseLine()
     private let stack = UIStackView()
+    private let tint = UIView()
+    var placedKey = ""
+
+    static let warn = UIColor { $0.userInterfaceStyle == .dark ? L2.hex(0xF5C451) : L2.hex(0x8A5A00) }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        backgroundColor = L2.surface2.withAlphaComponent(0.95)
-        layer.cornerRadius = 14
-        clipsToBounds = true
+        backgroundColor = L2.background
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.18
+        layer.shadowRadius = 4
+        layer.shadowOffset = CGSize(width: 0, height: 2)
         isAccessibilityElement = true
         accessibilityTraits = [.staticText, .updatesFrequently]
-        label.font = L2.font(13, .semibold)
-        label.textColor = L2.textPrimary
+        tint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tint)
+        label.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: L2.font(12.5, .semibold), maximumPointSize: 20)
+        label.adjustsFontForContentSizeCategory = true
         label.textAlignment = .center
-        pulse.lineColor = L2.accent
-        pulse.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([pulse.widthAnchor.constraint(equalToConstant: 22),
-                                     pulse.heightAnchor.constraint(equalToConstant: 13)])
+        label.numberOfLines = 2
+        label.lineBreakMode = .byWordWrapping
+        pulse.preferredSize = CGSize(width: 26, height: 16)
+        pulse.setContentHuggingPriority(.required, for: .horizontal)
+        pulse.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 6
+        stack.spacing = 8
         stack.addArrangedSubview(pulse)
         stack.addArrangedSubview(label)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-                                     stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-                                     stack.centerYAnchor.constraint(equalTo: centerYAnchor)])
-        // LINIA2 (1019): длинный текст («резервный канал K из N») — уменьшается, не выходит за экран.
-        label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.65
-        label.lineBreakMode = .byTruncatingTail
-    }
-
-    override func didMoveToSuperview() {
-        super.didMoveToSuperview()
-        guard let sv = superview else { return }
-        widthAnchor.constraint(lessThanOrEqualTo: sv.widthAnchor, constant: -24).isActive = true
+        NSLayoutConstraint.activate([
+            tint.topAnchor.constraint(equalTo: topAnchor), tint.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tint.leadingAnchor.constraint(equalTo: leadingAnchor), tint.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.trailingAnchor, constant: -12),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 26),
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func set(text: String, pulse show: Bool) {
-        label.text = text
+    func set(text: String, offline: Bool) {
+        if label.text != text { label.text = text }
         accessibilityLabel = text
-        pulse.isHidden = !show
+        accessibilityValue = offline ? "offline" : "connecting"
+        let c = offline ? L2.danger : Self.warn
+        label.textColor = c
+        tint.backgroundColor = c.withAlphaComponent(0.16)
+        pulse.lineColor = c
+        pulse.isHidden = offline
     }
 }
 

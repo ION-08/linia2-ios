@@ -107,7 +107,24 @@ extension MessageViewController: MessageCellDelegate {
 
         // Set up the shared UIMenuController
         var menuItems: [MessageMenuItem] = []
-        menuItems.append(MessageMenuItem(title: NSLocalizedString("Copy", comment: "Menu item"), action: #selector(copyMessageContent(sender:)), seqId: cell.seqId))
+        // L2_MEDIAMENU (1021, как в вебе): у фото — «Копировать» (картинка), «Копировать текст» (подпись), «Сохранить»;
+        // у видео/файла — «Сохранить». Сгорающие — без копирования и сохранения.
+        let l2Msg = messageSeqIdIndex[cell.seqId].flatMap { $0 < messages.count ? messages[$0] : nil }
+        let l2Media = l2Msg.flatMap { Linia2MediaMenu.attachment(of: $0) }
+        let l2Burn = l2Msg.map { Linia2Burn.isBurnMessage($0) } ?? false
+        if let m = l2Msg, l2Media != nil {
+            if !Linia2MediaMenu.caption(of: m).isEmpty && !l2Burn {
+                menuItems.append(MessageMenuItem(title: "Копировать текст", action: #selector(linia2CopyCaption(sender:)), seqId: cell.seqId))
+            }
+            if l2Media?.tp == "IM" && !l2Burn {
+                menuItems.append(MessageMenuItem(title: "Копировать", action: #selector(linia2CopyImage(sender:)), seqId: cell.seqId))
+            }
+            if !l2Burn {
+                menuItems.append(MessageMenuItem(title: "Сохранить", action: #selector(linia2SaveMedia(sender:)), seqId: cell.seqId))
+            }
+        } else {
+            menuItems.append(MessageMenuItem(title: NSLocalizedString("Copy", comment: "Menu item"), action: #selector(copyMessageContent(sender:)), seqId: cell.seqId))
+        }
         if topic.isSlfType {
             // Self-type: always hard-delete.
             menuItems.append(MessageMenuItem(title: NSLocalizedString("Delete", comment: "Menu item"), action: #selector(deleteMessageHard(sender:)), seqId: cell.seqId))

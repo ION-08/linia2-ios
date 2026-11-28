@@ -265,12 +265,10 @@ enum Linia2GuestLinks {
         topController()?.present(nav, animated: true)
     }
 
+    /// L2_SHARE (1021): лист «Поделиться» — текст владельца (RU/EN), системное меню, WhatsApp, Telegram, Почта,
+    /// SMS/iMessage, «Копировать» (как в вебе).
     static func share(_ link: Linia2GuestLink, from vc: UIViewController, source: UIView) {
-        let text = "Позвоните мне в «Линия 2.0» — без регистрации, прямо из браузера: \(link.url)"
-        let share = UIActivityViewController(activityItems: [text], applicationActivities: nil)
-        share.popoverPresentationController?.sourceView = source
-        share.popoverPresentationController?.sourceRect = source.bounds
-        vc.present(share, animated: true)
+        Linia2ShareViewController.show(.call(url: link.url), subtitle: link.title.isEmpty ? nil : link.title, from: vc)
     }
 
     static func copy(_ link: Linia2GuestLink) {
@@ -630,6 +628,7 @@ final class Linia2GuestLinkDetailViewController: Linia2GuestBaseViewController {
         url.clipsToBounds = true
         url.accessibilityIdentifier = "l2.guestlink.url"
         url.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        url.l2MakeCopyable { [weak url] in url?.text }   // L2_UI1129
 
         let copy = L2Button("Скопировать", kind: .primary, symbol: "doc.on.doc")
         copy.accessibilityIdentifier = "l2.guestlink.copy"
@@ -831,6 +830,11 @@ final class Linia2GuestLinksViewController: UITableViewController {
             done(true)
         }
         copy.backgroundColor = L2.hex(0x5B8DEF)
+        let share = UIContextualAction(style: .normal, title: "Поделиться") { [weak self] _, _, done in
+            if let self = self { Linia2GuestLinks.share(l, from: self, source: self.view) }
+            done(true)
+        }
+        share.backgroundColor = L2.hex(0x2FB39A)
         let del = UIContextualAction(style: .destructive, title: "Удалить") { [weak self] _, _, done in
             Linia2GuestLinks.request("POST", "links/\(l.id)/delete") { status, json in
                 if status != 200 { UiUtils.showToast(message: Linia2GuestLinks.errorText(status, json)) }
@@ -838,7 +842,7 @@ final class Linia2GuestLinksViewController: UITableViewController {
                 done(status == 200)
             }
         }
-        var actions = [del, copy]
+        var actions = l.active ? [del, copy, share] : [del, copy]
         if l.active {
             let deact = UIContextualAction(style: .normal, title: "Отключить") { [weak self] _, _, done in
                 Linia2GuestLinks.request("POST", "links/\(l.id)/deactivate") { status, json in

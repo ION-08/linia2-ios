@@ -89,7 +89,20 @@ final class Linia2PulseLine: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: CGSize { CGSize(width: 22, height: 13) }
+    /// L2_UI1129: размер по умолчанию (плашка — 26×16, индикатор загрузки — 40×24).
+    var preferredSize = CGSize(width: 22, height: 13) { didSet { invalidateIntrinsicContentSize() } }
+    override var intrinsicContentSize: CGSize { preferredSize }
+
+    /// L2_UI1129: фирменный индикатор загрузки вместо UIActivityIndicatorView (один компонент везде).
+    static func loader(_ color: UIColor = Linia2LogoPath.pulseColor, width: CGFloat = 40) -> Linia2PulseLine {
+        let p = Linia2PulseLine()
+        p.lineColor = color
+        p.preferredSize = CGSize(width: width, height: (width * 0.6).rounded())
+        p.isAccessibilityElement = true
+        p.accessibilityLabel = L2T("l2.loading", "Загрузка")
+        p.accessibilityIdentifier = "l2.pulse"
+        return p
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -113,10 +126,10 @@ final class Linia2PulseLine: UIView {
     private func updateAnimation() {
         let reduce = UIAccessibility.isReduceMotionEnabled
         // Reduce Motion — статичная линия полной яркости; иначе тусклая линия + бегущий импульс.
-        base.strokeColor = lineColor.withAlphaComponent(reduce ? 1 : 0.35).cgColor
+        base.strokeColor = lineColor.withAlphaComponent(reduce ? 1 : 0.22).cgColor
         glow.isHidden = reduce
         if window != nil && !reduce {
-            if glow.animation(forKey: "pulse") == nil { glow.add(Linia2LogoPath.pulseAnimation(), forKey: "pulse") }
+            if glow.animation(forKey: "pulse") == nil { glow.add(Linia2LogoPath.pulseAnimation(duration: 1.6), forKey: "pulse") }
         } else {
             glow.removeAnimation(forKey: "pulse")
         }

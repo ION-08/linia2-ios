@@ -696,6 +696,10 @@ extension MessageViewController {
         let builtin: [String: [(Selector, String, String, Bool, String)]] = [
             "reply": [(#selector(showReplyPreview(sender:)), L2T("l2.menu.reply", "Ответить"), "arrowshape.turn.up.left", false, "reply")],
             "copy": [(#selector(copyMessageContent(sender:)), L2T("l2.menu.copy", "Копировать"), "doc.on.doc", false, "")],
+            // L2_MEDIAMENU (1021): фото/видео/файл.
+            "copyImage": [(#selector(linia2CopyImage(sender:)), L2T("l2.menu.copyImage", "Копировать"), "doc.on.doc", false, "")],
+            "copyText": [(#selector(linia2CopyCaption(sender:)), L2T("l2.menu.copyText", "Копировать текст"), "text.quote", false, "")],
+            "save": [(#selector(linia2SaveMedia(sender:)), L2T("l2.menu.save", "Сохранить"), "square.and.arrow.down", false, "")],
             "forward": [(#selector(showForwardSelector(sender:)), L2T("l2.menu.forward", "Переслать"), "arrowshape.turn.up.right", false, "forward")],
             "edit": [(#selector(showEditPreview(sender:)), L2T("l2.menu.edit", "Изменить"), "pencil", false, "edit")],
             "pin": [(#selector(pinMessage(sender:)), L2T("l2.menu.pin", "Закрепить"), "pin", false, "pins"),
@@ -711,6 +715,14 @@ extension MessageViewController {
         if let win = cfg.editWindowSeconds, let ts = cell.timeStamp, Date().timeIntervalSince(ts) > win { editAllowed = false }
         var order = cfg.menu("message") ?? Self.kL2DefaultMessageMenu
         if !order.contains("info") { order.append("info") }   // «Информация» — в конец, если её нет в списке
+        // L2_MEDIAMENU: нет в порядке из app-config — «Копировать» (картинка) перед «Копировать», «Копировать текст»
+        // и «Сохранить» — после него (как в вебе).
+        if !order.contains("copyImage") { order.insert("copyImage", at: order.firstIndex(of: "copy") ?? min(1, order.count)) }
+        var l2After = (order.firstIndex(of: "copy") ?? order.firstIndex(of: "copyImage") ?? 0) + 1
+        for id in ["copyText", "save"] where !order.contains(id) {
+            order.insert(id, at: min(l2After, order.count))
+            l2After += 1
+        }
         var actions: [Linia2MenuAction] = []
         var used = Set<String>()
         for id in order where !used.contains(id) {

@@ -69,7 +69,7 @@ enum Linia2ConnectionNotice {
                       Date() >= quietUntil, Date().timeIntervalSince(lastShown) > 30 else { return }
                 lastShown = Date()
                 Linia2TestProbe.lostToasts += 1
-                UiUtils.showToast(message: NSLocalizedString("Connection to server lost.", comment: "Toast notification"))
+                // L2_UI1129: служебные надписи связи — только тонкая плашка под шапкой (Linia2Failover), без всплывающих.
                 // Не ждать следующего шага backoff — попробовать сразу.
                 DispatchQueue.global(qos: .utility).async { tinode.reconnectNow(interactively: true, reset: false) }
             }
@@ -725,10 +725,9 @@ class UiUtils {
             if visible {
                 let alert = UIAlertController(title: nil, message: title ?? NSLocalizedString("Please wait...", comment: "Progress overlay"), preferredStyle: .alert)
 
-                let loadingIndicator = UIActivityIndicatorView(frame: CGRect(x: 10, y: 5, width: 50, height: 50))
-                loadingIndicator.hidesWhenStopped = true
-                loadingIndicator.style = UIActivityIndicatorView.Style.medium
-                loadingIndicator.startAnimating()
+                // L2_UI1129: фирменный «пульс» вместо UIActivityIndicatorView.
+                let loadingIndicator = Linia2PulseLine.loader(width: 34)
+                loadingIndicator.frame = CGRect(x: 14, y: 20, width: 34, height: 20)
 
                 alert.view.addSubview(loadingIndicator)
                 parent.present(alert, animated: true, completion: nil)

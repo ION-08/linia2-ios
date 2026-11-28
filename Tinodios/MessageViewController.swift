@@ -406,6 +406,7 @@ class MessageViewController: UIViewController {
         self.collectionView = collectionView
 
         collectionView.refreshControl = refreshControl
+        refreshControl.l2UsePulse()   // L2_UI1129: подгрузка истории — «пульс»
         refreshControl.addTarget(self, action: #selector(self.loadPreviousPage), for: .valueChanged)
 
         // Setup UICollectionView constraints: fill the screen
@@ -468,6 +469,8 @@ class MessageViewController: UIViewController {
         self.collectionView.dataSource = self
         sendMessageBar.delegate = self
         forwardMessageBar.delegate = self
+        // L2_UI1129: «Вставить» картинку/видео/файл из буфера → предпросмотр с «Назад» / «Отправить».
+        sendMessageBar.inputField.l2PasteHandler = { [weak self] in self?.linia2PasteFromClipboard() ?? false }
 
         self.setInterfaceColors()
         linia2InstallChatBackground()
