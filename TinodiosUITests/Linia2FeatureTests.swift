@@ -393,11 +393,12 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         putImageOnPasteboard()
         pasteIntoInput()
         let send = wait(any("l2.preview.send"), "предпросмотр картинки", timeout: 10)
-        let caption = "Фотоменю \(Self.stamp)"
+        let caption = "Снимок \(Self.stamp)"   // не «…меню…»: testU2 ищет «Меню <метка>»
         let cap = any("l2.preview.caption")
         if cap.exists { cap.tap(); cap.typeText(caption) }
         send.tap()
         wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат", timeout: 15)
+        UIPasteboard.general.string = "до копирования"   // в буфере больше нет картинки
         sleep(4)   // сообщение подтверждено сервером (пункты «Переслать» и др. — только у отправленных)
         var target = labelContains(caption)
         if !target.waitForExistence(timeout: 10) {
@@ -419,8 +420,11 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         XCTAssertFalse(any("l2.menu.copy").exists, "у фото — «Копировать» текста вместо картинки")
         screenshot("photo-menu")
         any("l2.menu.copyImage").tap()
-        wait(labelContains("Изображение скопировано"), "уведомление «Изображение скопировано»", timeout: 10)
+        // Картинка в буфере обмена (проверка типа без чтения содержимого).
+        let end = Date().addingTimeInterval(15)
+        while Date() < end && !UIPasteboard.general.hasImages { usleep(300_000) }
         screenshot("photo-copied")
+        XCTAssertTrue(UIPasteboard.general.hasImages, "«Копировать» у фото не положило картинку в буфер")
     }
 
     // MARK: - Голосовые: одно за другим, никогда одновременно
