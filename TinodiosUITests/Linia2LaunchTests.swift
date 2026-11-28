@@ -585,6 +585,54 @@ final class Linia2LaunchTests: Linia2CallTestBase {
         app.launchEnvironment["L2_TEST_UNREACHABLE"] = nil
     }
 
+    /// L2_UI1129 (1021, как в вебе): служебная надпись связи — тонкая плашка во всю ширину под шапкой (список чатов —
+    /// не закрывает строки; чат — под шапкой чата). Через 3 с без связи «Подключение…», через 10 с — «Нет соединения»
+    /// (красная, value=offline); связь появилась — плашка исчезает сразу. Сервер «недоступен» 30 с (L2_TEST_UNREACHABLE).
+    func testB1_ConnectionBarUnderHeader() throws {
+        loginA()
+        wait(app.cells.firstMatch, "в списке есть чат (кэш)", timeout: 20)
+        app.terminate()
+        app.launchEnvironment["L2_TEST_UNREACHABLE"] = "30"
+        defer { app.launchEnvironment["L2_TEST_UNREACHABLE"] = nil }
+        app.launch()
+        passPin(required: true, "плашка-связи")
+        let bar = any("l2.connection.status")
+        wait(bar, "плашка «Подключение…» (нет связи > 3 с)", timeout: 12)
+        let win = app.windows.firstMatch.frame
+        print("L2-TIME testB1: bar=\(bar.frame) value=\(bar.value as? String ?? "") label=\(bar.label)")
+        XCTAssertEqual(bar.frame.width, win.width, accuracy: 1.5, "плашка не во всю ширину: \(bar.frame)")
+        XCTAssertLessThanOrEqual(bar.frame.height, 64, "плашка не тонкая: \(bar.frame)")
+        XCTAssertGreaterThanOrEqual(bar.frame.minY, 20, "плашка под статус-баром: \(bar.frame)")
+        let cell = app.cells.firstMatch
+        if cell.exists && cell.isHittable {
+            XCTAssertGreaterThanOrEqual(cell.frame.minY, bar.frame.maxY - 1, "плашка закрывает список чатов")
+        }
+        // Дольше 10 с — красная «Нет соединения».
+        expectation(for: NSPredicate(format: "value == 'offline'"), evaluatedWith: bar)
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue(bar.label.contains("Нет соединения") || bar.label.contains("No connection"), "текст: \(bar.label)")
+        screenshot("bar-offline-list")
+        // В чате — под шапкой чата.
+        if cell.exists && cell.isHittable {
+            cell.tap()
+            if app.textViews["l2.chat.input"].firstMatch.waitForExistence(timeout: 8), bar.exists {
+                let back = any("l2.chat.back")
+                if back.exists { XCTAssertGreaterThanOrEqual(bar.frame.minY, back.frame.maxY - 6, "плашка закрывает шапку чата") }
+                XCTAssertEqual(bar.frame.width, win.width, accuracy: 1.5, "в чате плашка не во всю ширину")
+                screenshot("bar-offline-chat")
+            }
+        }
+        // Связь вернулась — плашка исчезает сразу (≤ 2 с после входа).
+        let s = waitHook("подключение", timeout: 60) { ($0["conn"] ?? 0) == 1 }
+        XCTAssertEqual(s["conn"], 1, "не подключились после того, как сервер стал доступен")
+        let gone = Date().addingTimeInterval(2.5)
+        while Date() < gone && bar.exists { usleep(200_000) }
+        XCTAssertFalse(bar.exists, "плашка не исчезла сразу после подключения")
+        XCTAssertFalse(lostToast.exists, "всплывающее «Связь с сервером потеряна» вместо плашки")
+        screenshot("bar-gone")
+        app.terminate()
+    }
+
     /// Сборка 1007: «Подключение…» при живом сервере. Холодный старт с доступным сервером — вход (conn=1)
     /// не позже 5 с после экрана PIN, плашка «Подключение…» исчезает, список чатов на месте.
     func test8_StartOnlineWithin5s() throws {

@@ -9,6 +9,7 @@
 //
 
 import XCTest
+import UIKit
 
 /// Минимальный клиент Tinode (WebSocket) для собеседника в тестах.
 final class L2PeerClient {
@@ -310,6 +311,116 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         }
         screenshot("camera-sent")
         XCTAssertTrue(found, "фото с камеры не пришло собеседнику")
+    }
+
+    // MARK: - Вставка из буфера и меню фото (L2_UI1129 / L2_MEDIAMENU, 1021 — как в вебе)
+
+    /// Картинка в общий буфер обмена симулятора (тестовый процесс и приложение — один буфер).
+    private func putImageOnPasteboard() {
+        let img = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 100)).image { c in
+            UIColor(red: 0.17, green: 0.88, blue: 0.5, alpha: 1).setFill()
+            c.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+            UIColor.black.setFill()
+            c.fill(CGRect(x: 20, y: 45, width: 120, height: 10))
+        }
+        UIPasteboard.general.setData(img.pngData()!, forPasteboardType: "public.png")
+    }
+
+    /// Долгое нажатие на поле ввода → «Вставить».
+    private func pasteIntoInput() {
+        let input = app.textViews["l2.chat.input"].firstMatch
+        input.tap()
+        for t in ["Continue", "Продолжить"] where app.buttons[t].firstMatch.waitForExistence(timeout: 1) { app.buttons[t].firstMatch.tap() }
+        let p = NSPredicate(format: "label IN %@", ["Вставить", "Paste"])
+        var item = app.menuItems.matching(p).firstMatch
+        for attempt in 0..<3 {
+            input.press(forDuration: 1.2)
+            if item.waitForExistence(timeout: 3) { break }
+            let b = app.buttons.matching(p).firstMatch
+            if b.exists { item = b; break }
+            if attempt == 2 { screenshot("НЕТ-ВСТАВИТЬ") }
+        }
+        wait(item, "«Вставить» в меню поля ввода", timeout: 2).tap()
+        // iOS может спросить «Разрешить вставку» (не должно при вставке из меню — но не ломаем тест).
+        for t in ["Разрешить вставку", "Allow Paste"] where app.buttons[t].firstMatch.waitForExistence(timeout: 1.5) {
+            app.buttons[t].firstMatch.tap()
+        }
+    }
+
+    /// Вставка картинки → предпросмотр с «Назад» и «Отправить»; «Назад» — обратно в чат без отправки;
+    /// вставка ещё раз → подпись → «Отправить» → у собеседника сообщение с картинкой и подписью.
+    func testP1_PasteImagePreviewBackSend() throws {
+        let (b, topic) = try peer()
+        openPeerChat()
+        putImageOnPasteboard()
+        pasteIntoInput()
+        wait(any("l2.preview.send"), "предпросмотр вставленной картинки («Отправить»)", timeout: 10)
+        let back = any("l2.preview.back")
+        XCTAssertTrue(back.exists, "в предпросмотре нет «Назад»")
+        if back.exists { XCTAssertEqual(back.label, "Назад") }
+        screenshot("paste-preview")
+        back.tap()
+        wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат по «Назад»", timeout: 10)
+        XCTAssertFalse(any("l2.preview.send").exists, "предпросмотр не закрылся по «Назад»")
+
+        pasteIntoInput()
+        let send = wait(any("l2.preview.send"), "предпросмотр после второй вставки", timeout: 10)
+        let caption = "Вставка \(Self.stamp)"
+        let cap = any("l2.preview.caption")
+        let typed = cap.exists
+        if typed { cap.tap(); cap.typeText(caption) }
+        send.tap()
+        wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат после отправки", timeout: 15)
+        var found = false
+        let end = Date().addingTimeInterval(40)
+        while Date() < end && !found {
+            b.fetchLatest(topic)
+            found = b.datas.contains { d in
+                guard let c = d["content"] as? [String: Any], let ents = c["ent"] as? [[String: Any]] else { return false }
+                let txt = c["txt"] as? String ?? ""
+                return ents.contains { ($0["tp"] as? String) == "IM" } && (!typed || txt.contains(caption))
+            }
+            if !found { sleep(3) }
+        }
+        screenshot("paste-sent")
+        XCTAssertTrue(found, "вставленная картинка не пришла собеседнику")
+    }
+
+    /// Меню фото: «Копировать» (картинка), «Копировать текст» (подпись), «Сохранить», «Переслать»;
+    /// «Копировать» кладёт картинку в буфер (уведомление «Изображение скопировано»).
+    func testP2_PhotoMenuCopySaveForward() throws {
+        openPeerChat()
+        putImageOnPasteboard()
+        pasteIntoInput()
+        let send = wait(any("l2.preview.send"), "предпросмотр картинки", timeout: 10)
+        let caption = "Фотоменю \(Self.stamp)"
+        let cap = any("l2.preview.caption")
+        if cap.exists { cap.tap(); cap.typeText(caption) }
+        send.tap()
+        wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат", timeout: 15)
+        sleep(4)   // сообщение подтверждено сервером (пункты «Переслать» и др. — только у отправленных)
+        var target = labelContains(caption)
+        if !target.waitForExistence(timeout: 10) {
+            // Подпись не видна в дереве доступности — последнее сообщение ленты.
+            let cells = app.collectionViews.firstMatch.cells.allElementsBoundByIndex.filter { $0.isHittable }
+            guard let last = cells.max(by: { $0.frame.maxY < $1.frame.maxY }) else { XCTFail("нет сообщений в ленте"); return }
+            target = last
+        }
+        target.press(forDuration: 1.0)
+        wait(any("l2.menu"), "меню сообщения с фото", timeout: 5)
+        for (id, title) in [("l2.menu.copyImage", "Копировать"), ("l2.menu.save", "Сохранить"), ("l2.menu.forward", "Переслать")] {
+            let e = any(id)
+            XCTAssertTrue(e.waitForExistence(timeout: 3), "в меню фото нет «\(title)»")
+            if e.exists { XCTAssertEqual(e.label, title) }
+        }
+        if cap.exists || labelContains(caption).exists {
+            XCTAssertTrue(any("l2.menu.copyText").exists, "нет «Копировать текст» для подписи")
+        }
+        XCTAssertFalse(any("l2.menu.copy").exists, "у фото — «Копировать» текста вместо картинки")
+        screenshot("photo-menu")
+        any("l2.menu.copyImage").tap()
+        wait(labelContains("Изображение скопировано"), "уведомление «Изображение скопировано»", timeout: 10)
+        screenshot("photo-copied")
     }
 
     // MARK: - Голосовые: одно за другим, никогда одновременно
