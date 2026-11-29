@@ -39,6 +39,12 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     var linia2Header: L2TableHeader?
     private var linia2ChatsLogged = false
     var linia2HeaderWidth: CGFloat = 0
+    // LINIA2 (список как в Telegram): diffable data source — строки по имени топика, без перерисовки всего списка.
+    var linia2DataSource: L2ChatListDataSource?
+    var linia2Signatures: [String: String] = [:]
+    var linia2ArchiveRow: L2ArchiveRow?
+    var linia2ArchiveShown = false
+    var linia2Sorting = false
 
     private func setup() {
         let viewController = self
@@ -54,6 +60,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         router.viewController = viewController
 
         self.chatListTableView.register(UINib(nibName: "ChatListViewCell", bundle: nil), forCellReuseIdentifier: "ChatListViewCell")
+        linia2SetupDataSource()
 
         // Footer for Archived Chats link.
         archivedChatsFooter = UIView(frame: CGRect(x: 0, y: 0, width: tableView.frame.width, height: ChatListViewController.kFooterHeight))
@@ -72,6 +79,8 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     }
 
     private func toggleFooter(visible: Bool) {
+        // LINIA2: архив — строкой «Архив» сверху списка (Linia2ChatListActions); старая ссылка внизу — только если выключено с сервера.
+        let visible = visible && !Linia2ChatList.enabled
         let count = numArchivedTopics > 9 ? "9+" : String(numArchivedTopics)
         guard let button = archivedChatsFooter?.subviews.first as? UIButton else { return }
         button.setTitle(String(format: NSLocalizedString("Archived Chats (%@)", comment: "Button to open chat archive"), count), for: .normal)
@@ -119,6 +128,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        Linia2ChatList.openTopic = nil
 
         self.interactor?.setup()
         self.interactor?.attachToMeTopic()
@@ -160,20 +170,18 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
             Linia2TestProbe.listMs = Int(Date().timeIntervalSince(AppDelegate.launchedAt) * 1000)
         }
         self.linia2All = topics
-        self.topics = linia2Filtered(topics)
         self.archivedTopics = archivedTopics
-        // LINIA2: без падения на повторяющемся имени топика (uniqueKeysWithValues — fatal error на дубликате).
-        self.rowIndex = Dictionary(self.topics.enumerated().map { (index, topic) in (topic.name, index) }, uniquingKeysWith: { a, _ in a })
-        self.tableView!.reloadData()
-        self.toggleFooter(visible: self.numArchivedTopics > 0)
+        Linia2ChatList.sweepExpiredMutes(topics + (archivedTopics ?? []))
+        Linia2ChatList.updateAppBadge(topics + (archivedTopics ?? []))
+        linia2UpdateArchiveRow()
+        linia2Apply()
     }
 
     func updateChat(_ name: String) {
         assert(Thread.isMainThread)
         // LINIA2: строка должна существовать в таблице (иначе NSInternalInconsistencyException).
-        guard let position = rowIndex[name], position < topics.count,
-              position < self.tableView!.numberOfRows(inSection: 0) else { return }
-        self.tableView!.reloadRows(at: [IndexPath(item: position, section: 0)], with: .none)
+        guard let position = rowIndex[name], position < topics.count else { return }
+        linia2Reconfigure([name])
         self.toggleFooter(visible: self.numArchivedTopics > 0)
     }
 
@@ -181,11 +189,9 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         assert(Thread.isMainThread)
         linia2All.removeAll { $0.name == name }
         guard let position = rowIndex[name], position < topics.count, topics[position].name == name else { return }
-        self.topics.remove(at: position)
-        // LINIA2: индексы после удалённой строки сдвинулись — пересобрать (раньше updateChat потом обращался
-        // к несуществующей строке и приложение падало).
-        self.rowIndex = Dictionary(self.topics.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { a, _ in a })
-        self.tableView!.deleteRows(at: [IndexPath(item: position, section: 0)], with: .fade)
+        _ = position
+        // LINIA2: строка убирается из снимка diffable (индексы пересобираются там же).
+        linia2Apply()
         self.toggleFooter(visible: self.numArchivedTopics > 0)
     }
 
@@ -202,40 +208,15 @@ extension ChatListViewController {
         }
     }
 
-    override func numberOfSections(in tableView: UITableView) -> Int {
-        return 1
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        toggleNoChatsNote(on: topics.isEmpty)
-        return topics.count
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "ChatListViewCell") as! ChatListViewCell
-        let topic = self.topics[indexPath.row]
-        cell.fillFromTopic(topic: topic)
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        // Delete item at indexPath
-        let delete = UIContextualAction(style: .destructive, title: NSLocalizedString("Delete", comment: "Swipe action"), handler: { _,_,_ in
-            let topic = self.topics[indexPath.row]
-            self.interactor?.deleteTopic(topic.name)
-        })
-        let archive = UIContextualAction(style: .normal, title: NSLocalizedString("Archive", comment: "Swipe action"), handler: { _,_,_ in
-            let topic = self.topics[indexPath.row]
-            self.interactor?.changeArchivedStatus(
-                forTopic: topic.name, archived: !topic.isArchived)
-        })
-
-        return UISwipeActionsConfiguration(actions: [delete, archive])
-    }
+    // LINIA2: строки и ячейки — linia2DataSource (diffable); свайпы и меню — Linia2ChatListController.swift.
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        self.performSegue(withIdentifier: "Chats2Messages", sender: self.topics[indexPath.row].name)
+        guard !linia2Sorting, indexPath.row < topics.count else { return }
+        let t = self.topics[indexPath.row]
+        Linia2ChatList.openTopic = t.name
+        Linia2ChatList.clearMarkIfNeeded(t)
+        self.performSegue(withIdentifier: "Chats2Messages", sender: t.name)
     }
 }
 
