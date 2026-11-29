@@ -26,7 +26,7 @@ final class Linia2Update {
     private var postponedKey: String?          // «Позже» — до следующего запуска
     private var pending: Linia2Versions.Info?  // есть что показать, ждём (звонок / занятый экран)
     private var retry: Timer?
-    private weak var shown: Linia2UpdateViewController?
+    private weak var shown: Linia2UpdateOfferViewController?
     private var started = false
 
     private let uiTest = ProcessInfo.processInfo.arguments.contains("-l2-uitest")
@@ -152,7 +152,7 @@ final class Linia2Update {
 
     private func present(_ info: Linia2Versions.Info, mandatory: Bool) -> Bool {
         guard let top = topController() else { return false }
-        let vc = Linia2UpdateViewController(info: info, mandatory: mandatory)
+        let vc = Linia2UpdateOfferViewController(info: info, mandatory: mandatory)
         vc.onUpdate = { [weak self] in self?.openUpdate(info) }
         vc.onLater = { [weak self, weak vc] in
             self?.postponedKey = info.skipKey
@@ -203,7 +203,7 @@ enum Linia2UpdateText {
     static func build(_ n: Int) -> String { en ? "build \(n)" : "сборка \(n)" }
 }
 
-final class Linia2UpdateViewController: UIViewController {
+final class Linia2UpdateOfferViewController: UIViewController {
     let info: Linia2Versions.Info
     let mandatory: Bool
     var onUpdate: (() -> Void)?
