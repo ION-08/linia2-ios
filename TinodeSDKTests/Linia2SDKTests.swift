@@ -410,3 +410,77 @@ final class Linia2ConnectionFailoverTests: XCTestCase {
         XCTAssertEqual(st?.index, 1)
     }
 }
+
+// MARK: - «Предложение обновиться» (Linia2Versions)
+
+final class Linia2VersionsTests: XCTestCase {
+    private typealias V = Linia2Versions
+
+    func testCompareNumeric() {
+        XCTAssertEqual(V.compare("1.2.10", "1.2.9"), .orderedDescending)
+        XCTAssertEqual(V.compare("1.2", "1.2.0"), .orderedSame)
+        XCTAssertEqual(V.compare("1.2.0", "1.3"), .orderedAscending)
+        XCTAssertEqual(V.compare("2.0", "1.99.99"), .orderedDescending)
+    }
+
+    func testParse() throws {
+        let json = #"{"schema":1,"ios":{"current":"1.2.2","build":1030,"min":"1.1.0","url":"","testflight":"https://testflight.apple.com/join/x","notes":{"ru":"Новое","en":"New"}}}"#
+        let i = try XCTUnwrap(V.Info.parse(Data(json.utf8)))
+        XCTAssertEqual(i, V.Info(current: "1.2.2", build: 1030, min: "1.1.0", testflight: "https://testflight.apple.com/join/x",
+                                 notesRu: "Новое", notesEn: "New"))
+        XCTAssertNil(V.Info.parse(Data("{}".utf8)))
+        XCTAssertNil(V.Info.parse(Data("битый".utf8)))
+    }
+
+    func testNewerByBuild() {
+        let i = V.Info(current: "1.2.1", build: 1023)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: false, inCall: false), .optional)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1023, skipped: nil, postponed: false, inCall: false), .none)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1030, skipped: nil, postponed: false, inCall: false), .none)
+    }
+
+    func testNewerByMarketingWhenNoBuild() {
+        let i = V.Info(current: "1.2.10", build: 0)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.9", appBuild: 5000, skipped: nil, postponed: false, inCall: false), .optional)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.10", appBuild: 1, skipped: nil, postponed: false, inCall: false), .none)
+        // Текущий ответ сервера (build 0, та же версия) — ничего не показывать.
+        XCTAssertEqual(V.decide(V.Info(current: "1.2.1"), appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: false, inCall: false), .none)
+        XCTAssertEqual(V.decide(V.Info(current: ""), appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: false, inCall: false), .none)
+    }
+
+    func testMandatory() {
+        let i = V.Info(current: "1.3.0", build: 1100, min: "1.2.5")
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1022, skipped: i.skipKey, postponed: true, inCall: false), .mandatory)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.5", appBuild: 1090, skipped: nil, postponed: false, inCall: false), .optional)
+        // min — номер сборки.
+        let b = V.Info(current: "1.2.1", build: 1030, min: "1025")
+        XCTAssertEqual(V.decide(b, appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: false, inCall: false), .mandatory)
+        XCTAssertEqual(V.decide(b, appVersion: "1.2.1", appBuild: 1025, skipped: nil, postponed: false, inCall: false), .optional)
+    }
+
+    func testSkippedAndPostponed() {
+        let i = V.Info(current: "1.2.1", build: 1023)
+        XCTAssertEqual(i.skipKey, "1.2.1(1023)")
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1022, skipped: "1.2.1(1023)", postponed: false, inCall: false), .none)
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: true, inCall: false), .none)
+        // Пропущена старая — о новой спросить.
+        let j = V.Info(current: "1.2.1", build: 1024)
+        XCTAssertEqual(V.decide(j, appVersion: "1.2.1", appBuild: 1022, skipped: "1.2.1(1023)", postponed: false, inCall: false), .optional)
+    }
+
+    func testDuringCallDeferred() {
+        let i = V.Info(current: "1.2.1", build: 1023, min: "1.2.1")
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1022, skipped: nil, postponed: false, inCall: true), .deferred(mandatory: false))
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.0", appBuild: 1000, skipped: nil, postponed: false, inCall: true), .deferred(mandatory: true))
+        XCTAssertEqual(V.decide(i, appVersion: "1.2.1", appBuild: 1023, skipped: nil, postponed: false, inCall: true), .none)
+    }
+
+    func testUpdateURLs() {
+        let store = V.Info(current: "1.3", url: "https://apps.apple.com/app/id1", testflight: "https://testflight.apple.com/join/x")
+        XCTAssertEqual(V.updateURLs(store, host: "h").first?.absoluteString, "https://apps.apple.com/app/id1")
+        let rel = V.Info(current: "1.3", url: "/get/t/x")
+        XCTAssertEqual(V.updateURLs(rel, host: "v2b.example").first?.absoluteString, "https://v2b.example/get/t/x")
+        let none = V.Info(current: "1.3")
+        XCTAssertEqual(V.updateURLs(none, host: "h").map { $0.absoluteString }, ["itms-beta://", "https://testflight.apple.com"])
+    }
+}
