@@ -1,6 +1,7 @@
 //
 //  Linia2ChatListActions.swift
 //  Линия 2.0: список чатов как в Telegram (владелец 29.11) — то же, что L2_CHATLIST в вебе.
+//  Свайпы — свои (L2SwipeHost): строка уезжает целиком, кнопки — крупные цветные скруглённые, только значки.
 //
 //  • Свайп влево (кнопки справа): «Убрать звук» (оранжевая) / «Включить звук», «Удалить» (красная), «В архив» (серая) /
 //    «Вернуть» в архиве; длинный свайп — крайняя кнопка («В архив» / «Вернуть»).
@@ -204,64 +205,286 @@ enum Linia2ChatList {
 
     static let muteOptions: [(String, TimeInterval)] = [("На 1 час", 3600), ("На 8 часов", 8 * 3600), ("На 1 день", 86400), ("На 1 неделю", 7 * 86400), ("Навсегда", 0)]
 
-    // MARK: - «Пилюли» для свайпа (иконка + подпись в скруглённом прямоугольнике)
+    // MARK: - Кнопки свайпа (свои, не UIContextualAction)
+
+    // Системные кнопки свайпа в iOS 26 рисуются маленькими кружками с обрезанными подписями, а строка при этом
+    // гаснет (баг 1022). Поэтому свайп — свой (L2SwipeHost): строка сдвигается целиком, под ней — одинаковые
+    // крупные скруглённые кнопки на всю высоту строки, только значки (подпись — для VoiceOver).
 
     enum Pill { case mute, unmute, delete, archive, unarchive, read, unread, pin, unpin }
 
     static func pillInfo(_ p: Pill) -> (title: String, symbol: String, color: UIColor) {
+        let orange = UIColor(red: 1, green: 0.62, blue: 0.04, alpha: 1)        // #FF9F0A
+        let red = UIColor(red: 1, green: 0.23, blue: 0.19, alpha: 1)           // #FF3B30
+        let grey = UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1)       // #8E8E93
+        let blue = UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)          // #0A84FF
+        let green = UIColor(red: 0.169, green: 0.878, blue: 0.498, alpha: 1)   // #2BE07F
         switch p {
-        case .mute: return ("Убрать звук", "bell.slash.fill", UIColor(red: 1, green: 0.62, blue: 0.04, alpha: 1))
-        case .unmute: return ("Включить звук", "bell.fill", UIColor(red: 1, green: 0.62, blue: 0.04, alpha: 1))
-        case .delete: return ("Удалить", "trash.fill", UIColor(red: 1, green: 0.27, blue: 0.23, alpha: 1))
-        case .archive: return ("В архив", "archivebox.fill", UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1))
-        case .unarchive: return ("Вернуть", "tray.and.arrow.up.fill", UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1))
-        case .read: return ("Прочитано", "checkmark.message.fill", UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1))
-        case .unread: return ("Непрочитано", "message.badge.fill", UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1))
-        case .pin: return ("Закрепить", "pin.fill", UIColor(red: 0.19, green: 0.72, blue: 0.35, alpha: 1))
-        case .unpin: return ("Открепить", "pin.slash.fill", UIColor(red: 0.19, green: 0.72, blue: 0.35, alpha: 1))
+        case .mute: return ("Убрать звук", "bell.slash.fill", orange)
+        case .unmute: return ("Включить звук", "bell.fill", orange)
+        case .delete: return ("Удалить", "trash.fill", red)
+        case .archive: return ("В архив", "archivebox.fill", grey)
+        case .unarchive: return ("Вернуть", "tray.and.arrow.up.fill", grey)
+        case .read: return ("Прочитано", "checkmark.message.fill", blue)
+        case .unread: return ("Непрочитано", "message.badge.fill", blue)
+        case .pin: return ("Закрепить", "pin.fill", green)
+        case .unpin: return ("Открепить", "pin.slash.fill", green)
+        }
+    }
+}
+
+/// Кнопка свайпа: первое в списке — крайняя (у края экрана), выполняется длинным свайпом.
+struct L2SwipeItem {
+    let pill: Linia2ChatList.Pill
+    let run: () -> Void
+    init(_ pill: Linia2ChatList.Pill, _ run: @escaping () -> Void) { self.pill = pill; self.run = run }
+}
+
+/// Свой свайп строки списка чатов (как в Telegram): contentView уезжает целиком, кнопки — в открывшейся полосе.
+final class L2SwipeHost: NSObject, UIGestureRecognizerDelegate {
+    /// leading = true — свайп вправо (кнопки слева). Пустой список — свайпа в эту сторону нет.
+    var provider: (_ leading: Bool) -> [L2SwipeItem]
+
+    private weak var cell: UITableViewCell?
+    private let pan = UIPanGestureRecognizer()
+    private let closeTap = UITapGestureRecognizer()
+    private let box = UIView()
+    private var items: [L2SwipeItem] = []
+    private var buttons: [UIButton] = []
+    private var leading = false
+    private(set) var offset: CGFloat = 0     // > 0 — строка сдвинута вправо
+    private var startOffset: CGFloat = 0
+    private var armed = false
+    private var animating = false
+    private var scrollWatch: NSKeyValueObservation?
+    private var scrollY: CGFloat = 0
+    private static weak var current: L2SwipeHost?
+
+    static let gap: CGFloat = 6, edge: CGFloat = 8, vpad: CGFloat = 6
+
+    init(cell: UITableViewCell, provider: @escaping (_ leading: Bool) -> [L2SwipeItem]) {
+        self.cell = cell
+        self.provider = provider
+        super.init()
+        pan.addTarget(self, action: #selector(onPan(_:)))
+        pan.delegate = self
+        cell.addGestureRecognizer(pan)
+        closeTap.addTarget(self, action: #selector(onCloseTap))
+        closeTap.isEnabled = false
+        cell.contentView.addGestureRecognizer(closeTap)
+        box.clipsToBounds = true
+        box.isHidden = true
+        box.accessibilityIdentifier = "l2.swipe.box"
+        box.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(onCloseTap)))   // мимо кнопок — закрыть
+        cell.addSubview(box)
+    }
+
+    var isOpen: Bool { offset != 0 }
+
+    // MARK: размеры
+
+    private var width: CGFloat { cell?.bounds.width ?? UIScreen.main.bounds.width }
+    private var buttonWidth: CGFloat { width < 350 ? 64 : 70 }
+    private var edgeInset: CGFloat {
+        guard let c = cell else { return Self.edge }
+        return Self.edge + (leading ? c.safeAreaInsets.left : c.safeAreaInsets.right)
+    }
+    /// Ширина открытой полосы: отступ от края + кнопки + промежутки + промежуток до строки.
+    private var openWidth: CGFloat {
+        let n = CGFloat(items.count)
+        return edgeInset + n * buttonWidth + max(0, n - 1) * Self.gap + Self.gap
+    }
+    private var fullWidth: CGFloat { min(width - 20, max(openWidth + 50, width * 0.6)) }
+
+    // MARK: жесты
+
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === pan, let c = cell, !animating else { return g !== pan }
+        let v = pan.velocity(in: c)
+        guard abs(v.x) > abs(v.y) * 1.2 else { return false }
+        if isOpen { return true }
+        if (c.superview as? UITableView)?.isEditing == true { return false }
+        let lead = v.x > 0
+        let list = provider(lead)
+        guard !list.isEmpty else { return false }
+        prepare(lead, list)
+        return true
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g === closeTap { return isOpen }
+        return true
+    }
+
+    private func prepare(_ lead: Bool, _ list: [L2SwipeItem]) {
+        if let cur = Self.current, cur !== self { cur.close(animated: true) }
+        leading = lead
+        items = list
+        buttons.forEach { $0.removeFromSuperview() }
+        let tr = cell?.traitCollection
+        let size = min(30, UIFontMetrics(forTextStyle: .title2).scaledValue(for: 24, compatibleWith: tr))
+        buttons = list.enumerated().map { (i, it) -> UIButton in
+            let info = Linia2ChatList.pillInfo(it.pill)
+            let b = UIButton(type: .custom)
+            b.backgroundColor = info.color
+            b.layer.cornerRadius = 16
+            b.layer.cornerCurve = .continuous
+            b.clipsToBounds = true
+            b.setImage(UIImage(systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .semibold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
+            b.accessibilityLabel = info.title
+            b.accessibilityIdentifier = "l2.swipe.\(it.pill)"
+            b.tag = i
+            b.addTarget(self, action: #selector(onButton(_:)), for: .touchUpInside)
+            return b
+        }
+        // крайняя — сверху (остальные выезжают из-под неё)
+        for b in buttons.reversed() { box.addSubview(b) }
+        box.backgroundColor = cell?.backgroundColor ?? L2.background
+        cell?.bringSubviewToFront(box)
+        box.isHidden = false
+    }
+
+    @objc private func onPan(_ g: UIPanGestureRecognizer) {
+        guard let c = cell else { return }
+        switch g.state {
+        case .began:
+            startOffset = offset
+            Self.current = self
+        case .changed:
+            var o = startOffset + g.translation(in: c).x
+            o = leading ? max(0, o) : min(0, o)
+            let lim = width - 8
+            if abs(o) > lim { o = (o > 0 ? 1 : -1) * (lim + (abs(o) - lim) * 0.2) }
+            let wasArmed = armed
+            armed = abs(o) >= fullWidth
+            if armed != wasArmed { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+            if armed != wasArmed {
+                UIView.animate(withDuration: 0.18) { self.setOffset(o) }
+            } else {
+                setOffset(o)
+            }
+        case .ended, .cancelled, .failed:
+            let v = g.velocity(in: c).x * (leading ? 1 : -1)
+            let r = abs(offset)
+            if g.state == .ended, armed {
+                performFull()
+            } else if g.state == .ended, v > 350 || (r > openWidth / 2 && v > -350) {
+                open()
+            } else {
+                close(animated: true)
+            }
+        default: break
         }
     }
 
-    private static var pillCache: [String: UIImage] = [:]
-    static func pillImage(_ p: Pill, height: CGFloat, traits: UITraitCollection) -> UIImage {
-        let info = pillInfo(p)
-        let font = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits).withSize(
-            min(15, max(11, UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traits).pointSize)))
-        let key = "\(p)|\(Int(height))|\(font.pointSize)"
-        if let im = pillCache[key] { return im }
-        let w: CGFloat = max(68, ceil((info.title as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)]).width) + 14)
-        let size = CGSize(width: w, height: max(44, height - 10))
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = UIScreen.main.scale
-        let im = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
-            info.color.setFill()
-            UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 16).fill()
-            let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold), .foregroundColor: UIColor.white]
-            let ts = (info.title as NSString).size(withAttributes: attrs)
-            let sym = UIImage(systemName: info.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold))?
-                .withTintColor(.white, renderingMode: .alwaysOriginal)
-            let ss = sym?.size ?? .zero
-            let total = ss.height + 5 + ts.height
-            let y0 = (size.height - total) / 2
-            sym?.draw(in: CGRect(x: (size.width - ss.width) / 2, y: y0, width: ss.width, height: ss.height))
-            (info.title as NSString).draw(at: CGPoint(x: (size.width - ts.width) / 2, y: y0 + ss.height + 5), withAttributes: attrs)
-        }.withRenderingMode(.alwaysOriginal)
-        im.accessibilityLabel = info.title
-        pillCache[key] = im
-        return im
+    @objc private func onCloseTap() { close(animated: true) }
+
+    @objc private func onButton(_ b: UIButton) {
+        guard b.tag < items.count else { return }
+        let run = items[b.tag].run
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        close(animated: true)
+        run()
     }
 
-    static func contextual(_ p: Pill, height: CGFloat, traits: UITraitCollection, background: UIColor, run: @escaping () -> Void) -> UIContextualAction {
-        let info = pillInfo(p)
-        let a = UIContextualAction(style: .normal, title: nil) { _, _, done in
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    private func performFull() {
+        guard let run = items.first?.run else { close(animated: true); return }
+        UIView.animate(withDuration: 0.15, animations: { self.setOffset((self.leading ? 1 : -1) * max(abs(self.offset), self.fullWidth)) }) { _ in
+            self.close(animated: true)
             run()
-            done(true)
         }
-        a.image = pillImage(p, height: height, traits: traits)
-        a.backgroundColor = background
-        a.accessibilityLabel = info.title
-        return a
+    }
+
+    private func open() {
+        animating = true
+        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.setOffset((self.leading ? 1 : -1) * self.openWidth)
+        } completion: { _ in self.animating = false }
+        closeTap.isEnabled = true
+        watchScroll()
+        Self.current = self
+        UIAccessibility.post(notification: .layoutChanged, argument: buttons.first)
+    }
+
+    func close(animated: Bool) {
+        closeTap.isEnabled = false
+        armed = false
+        scrollWatch = nil
+        if Self.current === self { Self.current = nil }
+        guard offset != 0 || !box.isHidden else { return }
+        let finish = {
+            guard self.offset == 0 else { return }
+            self.box.isHidden = true
+            self.buttons.forEach { $0.removeFromSuperview() }
+            self.buttons = []
+        }
+        if animated {
+            animating = true
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                self.setOffset(0)
+            } completion: { _ in self.animating = false; finish() }
+        } else {
+            setOffset(0)
+            finish()
+        }
+    }
+
+    /// Закрыть открытую строку (уход с экрана, прокрутка).
+    static func closeCurrent() { current?.close(animated: false) }
+
+    private func watchScroll() {
+        guard let tv = cell?.superview as? UITableView ?? cell?.superview?.superview as? UITableView else { return }
+        scrollY = tv.contentOffset.y
+        scrollWatch = tv.observe(\.contentOffset, options: [.new]) { [weak self] tv, _ in
+            DispatchQueue.main.async {
+                guard let self = self, self.isOpen, abs(tv.contentOffset.y - self.scrollY) > 4 else { return }
+                self.close(animated: true)
+            }
+        }
+    }
+
+    // MARK: раскладка
+
+    /// Вызывается из layoutSubviews ячейки (после super): сдвиг строки и кнопки.
+    func relayout() { setOffset(offset) }
+
+    private func setOffset(_ o: CGFloat) {
+        guard let c = cell else { return }
+        offset = o
+        var f = c.contentView.frame
+        f.origin.x = o
+        c.contentView.frame = f
+        let r = abs(o), h = c.bounds.height, w = c.bounds.width
+        box.frame = leading ? CGRect(x: 0, y: 0, width: r, height: h) : CGRect(x: w - r, y: 0, width: r, height: h)
+        guard !buttons.isEmpty else { return }
+        let bw = buttonWidth, ow = openWidth, e = edgeInset
+        let s = min(1, r / ow)
+        let extra = max(0, r - ow)
+        let bh = max(40, h - 2 * Self.vpad)
+        for (i, b) in buttons.enumerated() {
+            // расстояние от края экрана до кнопки (в открытом состоянии) × доля открытия
+            var d = (e + CGFloat(i) * (bw + Self.gap)) * s
+            var bwi = bw
+            if armed {
+                // длинный свайп: крайняя кнопка — на всю полосу, остальные прячутся под ней
+                if i == 0 { bwi = r - e - Self.gap } else { d = e; bwi = bw }
+                b.alpha = i == 0 ? 1 : 0
+            } else {
+                b.alpha = 1
+                if i == 0 { bwi = bw + extra }
+                else { d += extra }
+            }
+            let x = leading ? d : r - d - bwi
+            b.frame = CGRect(x: x, y: (h - bh) / 2, width: max(0, bwi), height: bh)
+        }
+    }
+
+    /// Те же действия для VoiceOver (свайпа нет).
+    func accessibilityActions() -> [UIAccessibilityCustomAction] {
+        (provider(false) + provider(true)).map { it in
+            UIAccessibilityCustomAction(name: Linia2ChatList.pillInfo(it.pill).title) { _ in it.run(); return true }
+        }
     }
 }
 

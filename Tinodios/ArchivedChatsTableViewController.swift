@@ -47,6 +47,7 @@ class ArchivedChatsTableViewController: UITableViewController {
 
         let topic = self.topics[indexPath.row]
         cell.fillFromTopic(topic: topic)
+        linia2InstallSwipe(cell, topic, reload: { [weak self] in self?.linia2ReloadAll() })   // LINIA2: свой свайп
         return cell
     }
     private func unarchiveTopic(topic: DefaultComTopic) {
@@ -72,7 +73,7 @@ class ArchivedChatsTableViewController: UITableViewController {
         guard indexPath.row < topics.count else { return nil }
         let topic = self.topics[indexPath.row]
         // LINIA2: «Вернуть» / «Удалить» / «Убрать звук» пилюлями (Linia2ChatListController.swift)
-        if let c = linia2Swipe(topic, leading: false, reload: { [weak self] in self?.linia2ReloadAll() }) { return c }
+        if Linia2ChatList.enabled { return UISwipeActionsConfiguration(actions: []) }   // свой свайп (L2SwipeHost)
         let unarchive = UIContextualAction(style: .normal, title: NSLocalizedString("Unarchive", comment: "Swipe action"),
             handler: { _,_,_ in
                 self.unarchiveTopic(topic: topic)
@@ -82,8 +83,7 @@ class ArchivedChatsTableViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard indexPath.row < topics.count else { return nil }
-        return linia2Swipe(topics[indexPath.row], leading: true, reload: { [weak self] in self?.linia2ReloadAll() })
+        Linia2ChatList.enabled ? UISwipeActionsConfiguration(actions: []) : nil
     }
 
     override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {

@@ -38,6 +38,29 @@ class ChatListViewCell: UITableViewCell {
         iconBlocked.tintColor = iconMuted.tintColor
     }
 
+    // LINIA2: свой свайп с кнопками (Linia2ChatListActions.swift, L2SwipeHost)
+    var linia2Swipe: L2SwipeHost?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        linia2Swipe?.close(animated: false)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let h = linia2Swipe, h.isOpen { h.relayout() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { linia2Swipe?.close(animated: false) }
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { linia2Swipe.map { $0.accessibilityActions() } ?? super.accessibilityCustomActions }
+        set { super.accessibilityCustomActions = newValue }
+    }
+
     override func setSelected(_ selected: Bool, animated: Bool) {
         super.setSelected(selected, animated: animated)
     }

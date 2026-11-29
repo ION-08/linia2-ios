@@ -137,13 +137,41 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
-    /// Кнопки свайпа (картинки-пилюли без подписи) — по положению: в полосе строки, слева направо.
+    /// Кнопки свайпа (свой свайп L2SwipeHost: id «l2.swipe.<действие>», подпись — для VoiceOver) — слева направо.
     private func swipeButtons(_ cell: XCUIElement) -> [XCUIElement] {
         let f = cell.frame
-        return app.buttons.allElementsBoundByIndex.filter {
-            let b = $0.frame
-            return b.width > 20 && b.width < f.width * 0.6 && abs(b.midY - f.midY) < f.height / 2 && b.height > f.height * 0.4
+        return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'l2.swipe.'")).allElementsBoundByIndex.filter {
+            $0.exists && abs($0.frame.midY - f.midY) < f.height / 2
         }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    /// Вид кнопок свайпа: одинаковые, крупные (на всю высоту строки с отступами), внутри экрана с отступом от края,
+    /// строка сдвинута целиком и видна (имя не пропало).
+    private func checkSwipeLook(_ cell: XCUIElement, name: String, count: Int, right: Bool, _ tag: String) {
+        let list = swipeButtons(cell)
+        XCTAssertEqual(list.count, count, "\(tag): кнопок \(list.count), ожидалось \(count)")
+        guard list.count == count, let first = list.first else { return }
+        let screen = app.windows.firstMatch.frame
+        let cf = cell.frame
+        for b in list {
+            let f = b.frame
+            XCTAssertGreaterThanOrEqual(f.minX, screen.minX + 6, "\(tag): кнопка \(b.identifier) за левым краем: \(f)")
+            XCTAssertLessThanOrEqual(f.maxX, screen.maxX - 6, "\(tag): кнопка \(b.identifier) за правым краем: \(f)")
+            XCTAssertGreaterThanOrEqual(f.width, 60, "\(tag): узкая кнопка \(b.identifier): \(f)")
+            XCTAssertGreaterThanOrEqual(f.height, cf.height * 0.75, "\(tag): низкая кнопка \(b.identifier): \(f) при строке \(cf)")
+            XCTAssertLessThan(abs(f.width - first.frame.width), 1.5, "\(tag): кнопки разной ширины")
+            XCTAssertLessThan(abs(f.height - first.frame.height), 1.5, "\(tag): кнопки разной высоты")
+            XCTAssertFalse(b.label.isEmpty, "\(tag): у кнопки \(b.identifier) нет подписи для VoiceOver")
+        }
+        // строка уехала, но имя видно
+        let title = cell.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+        XCTAssertTrue(title.exists, "\(tag): в строке пропало имя «\(name)»")
+        if title.exists {
+            let tf = title.frame
+            XCTAssertGreaterThan(tf.width, 20, "\(tag): имя «\(name)» сжалось: \(tf)")
+            if right { XCTAssertGreaterThan(tf.minX, list.last!.frame.maxX - 1, "\(tag): имя под кнопками") }
+            else { XCTAssertLessThan(tf.minX, list.first!.frame.minX, "\(tag): имя под кнопками") }
+        }
     }
 
     /// Свайп по строке: dx > 0 — вправо. full — до конца (выполнить крайнее действие).
@@ -155,15 +183,13 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         sleep(1)
     }
 
-    /// Нажать кнопку свайпа по подписи; если подписи нет (картинка-пилюля) — по положению.
+    /// Нажать кнопку свайпа по подписи VoiceOver (accessibilityLabel); нет — по положению среди кнопок «l2.swipe.*».
     private func tapSwipe(_ cell: XCUIElement, _ label: String, index: Int, count: Int, right: Bool) {
         let b = swipeButton(label)
-        if b.waitForExistence(timeout: 2) { b.tap(); return }
+        if b.waitForExistence(timeout: 3) { b.tap(); return }
         let list = swipeButtons(cell)
-        if list.count == count { list[index].tap(); return }
-        let f = cell.frame, w: CGFloat = 76
-        let x = right ? f.minX + w * (CGFloat(index) + 0.5) : f.maxX - w * CGFloat(count) + w * (CGFloat(index) + 0.5)
-        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: f.midY)).tap()
+        XCTAssertEqual(list.count, count, "кнопок свайпа \(list.count), ожидалось \(count) (нет «\(label)»)")
+        if index < list.count { list[index].tap() }
     }
 
     private func pickSheet(_ title: String) {
@@ -185,8 +211,8 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         // свайп влево — справа «Убрать звук» / «Удалить» / «В архив»
         swipe(row(bName), right: false)
         screenshot("chatlist-swipe-left")
-        let n = swipeButtons(row(bName)).count
-        XCTAssertTrue(n == 3 || (swipeButton("Убрать звук").exists && swipeButton("В архив").exists), "свайп влево: не 3 кнопки (\(n))")
+        checkSwipeLook(row(bName), name: bName, count: 3, right: false, "свайп влево")
+        XCTAssertTrue(swipeButton("Убрать звук").exists && swipeButton("Удалить").exists && swipeButton("В архив").exists, "свайп влево: нет «Убрать звук»/«Удалить»/«В архив»")
         tapSwipe(row(bName), "Убрать звук", index: 0, count: 3, right: false)
         pickSheet("На 1 час")
         let t0 = Int64(Date().timeIntervalSince1970 * 1000)
@@ -205,6 +231,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         // свайп вправо — «Прочитано»/«Непрочитано», «Закрепить»
         swipe(row(cName), right: true)
         screenshot("chatlist-swipe-right")
+        checkSwipeLook(row(cName), name: cName, count: 2, right: true, "свайп вправо")
         tapSwipe(row(cName), "Закрепить", index: 1, count: 2, right: true)
         _ = state("«\(cName)» закреплён", { s in s.topic(self.cName).map { s.tpin.contains($0) } ?? false })
         sleep(1)
@@ -287,5 +314,26 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
             sleep(1)
         }
         _ = state("закреплённых нет", { $0.tpin.isEmpty })
+    }
+
+    /// Вид свайпов в тёмной/светлой теме и с крупным шрифтом (Dynamic Type): снимки + проверка размеров/краёв.
+    func testCL4_SwipeLooksThemesAndFonts() {
+        let base = app.launchArguments
+        for (theme, large) in [("light", false), ("dark", false), ("dark", true), ("light", true)] {
+            app.launchArguments = base + ["-l2-theme", theme] + (large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] : [])
+            openList()   // ensureLoggedIn перезапускает приложение с этими аргументами
+            let tag = theme + (large ? "-large" : "")
+            swipe(row(bName), right: false)
+            screenshot("chatlist-swipe-left-" + tag)
+            checkSwipeLook(row(bName), name: bName, count: 3, right: false, "влево \(tag)")
+            // нажатие по строке — закрыть
+            row(bName).coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).tap(); sleep(1)
+            XCTAssertTrue(swipeButtons(row(bName)).isEmpty, "\(tag): после нажатия по строке кнопки не закрылись")
+            swipe(row(cName), right: true)
+            screenshot("chatlist-swipe-right-" + tag)
+            checkSwipeLook(row(cName), name: cName, count: 2, right: true, "вправо \(tag)")
+            // прокрутка списка — открытая строка закрывается
+            app.tables.firstMatch.swipeDown(); sleep(1)
+        }
     }
 }

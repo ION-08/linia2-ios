@@ -38,6 +38,7 @@ extension ChatListViewController {
                 cell.fillFromTopic(topic: t)
                 cell.accessibilityIdentifier = "l2.chats.row." + linia2NameWithoutLeadingEmoji(t.pub?.fn ?? name)
             }
+            self?.linia2InstallSwipe(cell, name)
             return cell
         }
         ds.owner = self
@@ -196,39 +197,39 @@ extension ChatListViewController {
 
     // MARK: - Свайпы
 
-    private func linia2Swipe(_ t: DefaultComTopic, leading: Bool, archived: Bool) -> UISwipeActionsConfiguration {
-        let h = tableView.rowHeight > 0 ? tableView.rowHeight : 88
-        let tr = traitCollection, bg = L2.background
+    /// Кнопки свайпа (свой свайп L2SwipeHost; первое — у края экрана, выполняется длинным свайпом).
+    func linia2SwipeItems(_ t: DefaultComTopic, leading: Bool) -> [L2SwipeItem] {
+        guard Linia2ChatList.enabled, !linia2Sorting, !tableView.isEditing else { return [] }
         if leading {
             let unread = Linia2ChatList.hasUnread(t), pinned = Linia2ChatList.isPinned(t.name)
-            let read = Linia2ChatList.contextual(unread ? .read : .unread, height: h, traits: tr, background: bg) { [weak self] in
-                self?.linia2Done(unread ? Linia2ChatList.markRead(t) : Linia2ChatList.markUnread(t))
-            }
-            var acts = [read]
-            if !archived {
-                acts.append(Linia2ChatList.contextual(pinned ? .unpin : .pin, height: h, traits: tr, background: bg) { [weak self] in
-                    self?.linia2Done(Linia2ChatList.setPinned(t.name, !pinned))
-                })
-            }
-            let c = UISwipeActionsConfiguration(actions: acts)   // первое — крайнее слева, выполняется длинным свайпом
-            c.performsFirstActionWithFullSwipe = true
-            return c
-        }
-        let arch = Linia2ChatList.contextual(archived ? .unarchive : .archive, height: h, traits: tr, background: bg) { [weak self] in
-            self?.linia2Done(Linia2ChatList.setArchived(t, !archived))
-        }
-        let del = Linia2ChatList.contextual(.delete, height: h, traits: tr, background: bg) { [weak self] in
-            guard let self = self else { return }
-            self.linia2DeleteSheet(t, from: self.linia2Cell(t.name)) { [weak self] in self?.linia2Reload() }
-        }
-        let mute = Linia2ChatList.contextual(t.isMuted ? .unmute : .mute, height: h, traits: tr, background: bg) { [weak self] in
-            guard let self = self else { return }
-            if t.isMuted { self.linia2Done(Linia2ChatList.setMute(t, until: -1)) } else { self.linia2MuteSheetReload(t) }
+            return [
+                L2SwipeItem(unread ? .read : .unread) { [weak self] in
+                    self?.linia2Done(unread ? Linia2ChatList.markRead(t) : Linia2ChatList.markUnread(t))
+                },
+                L2SwipeItem(pinned ? .unpin : .pin) { [weak self] in self?.linia2Done(Linia2ChatList.setPinned(t.name, !pinned)) },
+            ]
         }
         // справа налево: «В архив» (крайняя, длинный свайп), «Удалить», «Убрать звук»
-        let c = UISwipeActionsConfiguration(actions: [arch, del, mute])
-        c.performsFirstActionWithFullSwipe = true
-        return c
+        return [
+            L2SwipeItem(.archive) { [weak self] in self?.linia2Done(Linia2ChatList.setArchived(t, true)) },
+            L2SwipeItem(.delete) { [weak self] in
+                guard let self = self else { return }
+                self.linia2DeleteSheet(t, from: self.linia2Cell(t.name)) { [weak self] in self?.linia2Reload() }
+            },
+            L2SwipeItem(t.isMuted ? .unmute : .mute) { [weak self] in
+                guard let self = self else { return }
+                if t.isMuted { self.linia2Done(Linia2ChatList.setMute(t, until: -1)) } else { self.linia2MuteSheetReload(t) }
+            },
+        ]
+    }
+
+    /// Поставить свой свайп в ячейку (действия берутся в момент свайпа — по актуальному состоянию чата).
+    func linia2InstallSwipe(_ cell: ChatListViewCell, _ name: String) {
+        let provider: (Bool) -> [L2SwipeItem] = { [weak self] leading in
+            guard let self = self, let t = self.topics.first(where: { $0.name == name }) else { return [] }
+            return self.linia2SwipeItems(t, leading: leading)
+        }
+        if let h = cell.linia2Swipe { h.provider = provider } else { cell.linia2Swipe = L2SwipeHost(cell: cell, provider: provider) }
     }
 
     private func linia2MuteSheetReload(_ t: DefaultComTopic) {
@@ -254,13 +255,13 @@ extension ChatListViewController {
     }
 
     override func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-        guard Linia2ChatList.enabled, !linia2Sorting, let t = linia2Topic(at: indexPath) else { return nil }
-        return linia2Swipe(t, leading: true, archived: false)
+        // свайпы — свои (L2SwipeHost в ячейке), системные выключены
+        UISwipeActionsConfiguration(actions: [])
     }
 
     override func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
         guard !linia2Sorting, let t = linia2Topic(at: indexPath) else { return nil }
-        if Linia2ChatList.enabled { return linia2Swipe(t, leading: false, archived: false) }
+        if Linia2ChatList.enabled { return UISwipeActionsConfiguration(actions: []) }   // свой свайп (L2SwipeHost)
         // выключено с сервера — прежние «Удалить» / «В архив»
         let delete = UIContextualAction(style: .destructive, title: NSLocalizedString("Delete", comment: "Swipe action")) { [weak self] _, _, _ in
             self?.interactor?.deleteTopic(t.name)
@@ -326,30 +327,26 @@ extension ChatListViewController {
 // MARK: - Архив: те же свайпы и меню («Вернуть» вместо «В архив»)
 
 extension ArchivedChatsTableViewController {
-    func linia2Swipe(_ t: DefaultComTopic, leading: Bool, reload: @escaping () -> Void) -> UISwipeActionsConfiguration? {
-        guard Linia2ChatList.enabled else { return nil }
-        let h = tableView.rowHeight > 0 ? tableView.rowHeight : 88
-        let tr = traitCollection, bg = L2.background
+    func linia2SwipeItems(_ t: DefaultComTopic, leading: Bool, reload: @escaping () -> Void) -> [L2SwipeItem] {
+        guard Linia2ChatList.enabled, !tableView.isEditing else { return [] }
         let done: (PromisedReply<ServerMessage>?) -> Void = { p in
             p?.then(onSuccess: { _ in DispatchQueue.main.async { reload() }; return nil }, onFailure: UiUtils.ToastFailureHandler)
         }
         if leading {
             let unread = Linia2ChatList.hasUnread(t)
-            let c = UISwipeActionsConfiguration(actions: [Linia2ChatList.contextual(unread ? .read : .unread, height: h, traits: tr, background: bg) {
-                done(unread ? Linia2ChatList.markRead(t) : Linia2ChatList.markUnread(t))
-            }])
-            c.performsFirstActionWithFullSwipe = true
-            return c
+            return [L2SwipeItem(unread ? .read : .unread) { done(unread ? Linia2ChatList.markRead(t) : Linia2ChatList.markUnread(t)) }]
         }
-        let un = Linia2ChatList.contextual(.unarchive, height: h, traits: tr, background: bg) { done(Linia2ChatList.setArchived(t, false)) }
-        let del = Linia2ChatList.contextual(.delete, height: h, traits: tr, background: bg) { [weak self] in
-            self?.linia2DeleteSheet(t, from: nil, onDone: reload)
-        }
-        let mute = Linia2ChatList.contextual(t.isMuted ? .unmute : .mute, height: h, traits: tr, background: bg) { [weak self] in
-            if t.isMuted { done(Linia2ChatList.setMute(t, until: -1)) } else { self?.linia2MuteSheet(t, from: nil) }
-        }
-        let c = UISwipeActionsConfiguration(actions: [un, del, mute])
-        c.performsFirstActionWithFullSwipe = true
-        return c
+        return [
+            L2SwipeItem(.unarchive) { done(Linia2ChatList.setArchived(t, false)) },
+            L2SwipeItem(.delete) { [weak self] in self?.linia2DeleteSheet(t, from: nil, onDone: reload) },
+            L2SwipeItem(t.isMuted ? .unmute : .mute) { [weak self] in
+                if t.isMuted { done(Linia2ChatList.setMute(t, until: -1)) } else { self?.linia2MuteSheet(t, from: nil) }
+            },
+        ]
+    }
+
+    func linia2InstallSwipe(_ cell: ChatListViewCell, _ t: DefaultComTopic, reload: @escaping () -> Void) {
+        let provider: (Bool) -> [L2SwipeItem] = { [weak self] leading in self?.linia2SwipeItems(t, leading: leading, reload: reload) ?? [] }
+        if let h = cell.linia2Swipe { h.provider = provider } else { cell.linia2Swipe = L2SwipeHost(cell: cell, provider: provider) }
     }
 }
