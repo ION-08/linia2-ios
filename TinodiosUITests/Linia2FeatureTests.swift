@@ -940,7 +940,16 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     }
 
     private func closeMenuByBackdrop(_ what: String) {
-        any("l2.menu.backdrop").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        // Свободная точка фона (не на реакциях/снимке/действиях и не у самого верха — там касание забирает система).
+        let win = app.windows.firstMatch.frame
+        let boxes = ["l2.menu.reactions", "l2.menu.message", "l2.menu.actions"].map { any($0).frame.insetBy(dx: -6, dy: -6) }
+        let cands: [CGVector] = [CGVector(dx: 0.5, dy: 0.12), CGVector(dx: 0.5, dy: 0.88), CGVector(dx: 0.06, dy: 0.5),
+                                 CGVector(dx: 0.94, dy: 0.5), CGVector(dx: 0.06, dy: 0.15), CGVector(dx: 0.94, dy: 0.85)]
+        let free = cands.first { v in
+            let p = CGPoint(x: win.minX + win.width * v.dx, y: win.minY + win.height * v.dy)
+            return !boxes.contains { $0.contains(p) }
+        } ?? CGVector(dx: 0.5, dy: 0.12)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: free).tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: any("l2.menu.reactions"))
         waitForExpectations(timeout: 5)
         XCTAssertFalse(any("l2.menu.message").exists, "снимок сообщения остался после закрытия (\(what))")
