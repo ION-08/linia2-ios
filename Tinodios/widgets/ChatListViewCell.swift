@@ -36,6 +36,35 @@ class ChatListViewCell: UITableViewCell {
         super.awakeFromNib()
         iconMuted.tintColor = UIColor.init(fromHexCode: 0xFFCCCCCC)
         iconBlocked.tintColor = iconMuted.tintColor
+        // LINIA2: имя не заезжает под время (справа: время 20 pt от края + ширина ~45) — обрезается «…»;
+        // нужно и при свайпе (строка сжимается — Linia2ChatListActions.swift, L2SwipeHost)
+        title.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        let maxName = title.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -72)
+        maxName.priority = .required
+        maxName.isActive = true
+    }
+
+    // LINIA2: свой свайп с кнопками (Linia2ChatListActions.swift, L2SwipeHost)
+    var linia2Swipe: L2SwipeHost?
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        linia2Swipe?.close(animated: false)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let h = linia2Swipe, h.isOpen { h.relayout() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { linia2Swipe?.close(animated: false) }
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { linia2Swipe.map { $0.accessibilityActions() } ?? super.accessibilityCustomActions }
+        set { super.accessibilityCustomActions = newValue }
     }
 
     override func setSelected(_ selected: Bool, animated: Bool) {
