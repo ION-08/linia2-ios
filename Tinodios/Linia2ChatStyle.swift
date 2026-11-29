@@ -246,8 +246,10 @@ extension ChatListViewCell {
             v.translatesAutoresizingMaskIntoConstraints = false
             v.accessibilityIdentifier = "l2.chats.pinIcon"
             contentView.addSubview(v)
+            // под временем (по центру строки без превью счётчик и время на одной высоте — булавка не должна их закрывать)
+            let anchor: NSLayoutYAxisAnchor = (contentView.viewWithTag(Self.kTimeTag) ?? unreadCount).bottomAnchor
             NSLayoutConstraint.activate([v.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
-                                         v.centerYAnchor.constraint(equalTo: unreadCount.centerYAnchor)])
+                                         v.topAnchor.constraint(equalTo: anchor, constant: 8)])
             pin = v
         }
         pin?.tintColor = L2.textSecondary
