@@ -331,6 +331,15 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     func testA1_AttachSheetTwoPhotos() throws {
         let (b, topic) = try peer()
         openPeerChat()
+        // Первый тест класса после нового входа: чат иногда открывается пустым («Сообщений пока нет») и отправка
+        // из него не уходит (так же падала первая попытка testP1) — ждём историю, иначе открываем чат заново.
+        let hist = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'История'")).firstMatch
+        if !hist.waitForExistence(timeout: 15) {
+            any("l2.chat.back").tap()
+            sleep(1)
+            openChat(with: peerName)
+            _ = hist.waitForExistence(timeout: 15)
+        }
         b.fetchLatest(topic)
         let before = b.datas.compactMap { ($0["seq"] as? NSNumber)?.intValue }.max() ?? 0
         let caption = "Альбом \(Self.stamp)"
