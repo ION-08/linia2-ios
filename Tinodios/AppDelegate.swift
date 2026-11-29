@@ -198,6 +198,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         Linia2Theme.apply(to: window)
         // LINIA2: блокировка приложения PIN-кодом (Face ID отключён).
         Linia2LaunchLog.shared.measure("applock-start") { Linia2AppLock.shared.start() }
+        Linia2Update.shared.start()   // LINIA2 (L2_VERUPD): «Предложение обновиться» — при запуске и возврате, раз в 30 мин
         Linia2WipeExecutor.install()
         Linia2WipeSync.shared.start()
         Linia2TestHook.install()   // только под -l2-uitest

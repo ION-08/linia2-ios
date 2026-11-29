@@ -35,6 +35,7 @@
 		387DD5718BBAB0D844AB1539 /* Linia2AppLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20ABF2BB7FB352D4F4F9FBC9 /* Linia2AppLock.swift */; };
 		A8B8E15FA8E4A59F7FFF758B /* Linia2Turn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18572233191F3D4D0A49B213 /* Linia2Turn.swift */; };
 		A8B8E15FA8E4A59F7FFF7600 /* Linia2Splash.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18572233191F3D4D0A497600 /* Linia2Splash.swift */; };
+		A8B8E15FA8E4A59F7FFF7A02 /* Linia2Update.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18572233191F3D4D0A497A01 /* Linia2Update.swift */; };
 		A1B2C3D4E5F60718293A4B01 /* Linia2WebCallEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B02 /* Linia2WebCallEngine.swift */; };
 		A1B2C3D4E5F60718293A4B03 /* linia2-call.html in Resources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B04 /* linia2-call.html */; };
 		6776A1BEBBD9582FF686DABE /* Linia2Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56BC684DF14089B05276DFE9 /* Linia2Diagnostics.swift */; };
@@ -90,6 +91,7 @@
 		4C32B0A1C0DE000000000008 /* Linia2FeatureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE000000000007 /* Linia2FeatureTests.swift */; };
 		4C3C1A5000000000000000C2 /* Linia2ChatListTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C3C1A5000000000000000C1 /* Linia2ChatListTests.swift */; };
 		4C32B0A1C0DE0000000000C2 /* Linia2LaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE0000000000C1 /* Linia2LaunchTests.swift */; };
+		4C32B0A1C0DE0000000000D2 /* Linia2UpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE0000000000D1 /* Linia2UpdateTests.swift */; };
 		4C32B0A1C0DE0000000000DC /* Linia2PanicTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE0000000000DB /* Linia2PanicTests.swift */; };
 		4C32B0A1C0DE00000000DE52 /* Linia2DesignShots.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE00000000DE51 /* Linia2DesignShots.swift */; };
 		0AE21E4E28D21849008F486C /* TinodiosUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE21E4D28D21849008F486C /* TinodiosUITests.swift */; };
@@ -252,6 +254,7 @@
 		20ABF2BB7FB352D4F4F9FBC9 /* Linia2AppLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2AppLock.swift; sourceTree = "<group>"; };
 		18572233191F3D4D0A49B213 /* Linia2Turn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Turn.swift; sourceTree = "<group>"; };
 		18572233191F3D4D0A497600 /* Linia2Splash.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Splash.swift; sourceTree = "<group>"; };
+		18572233191F3D4D0A497A01 /* Linia2Update.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Update.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B02 /* Linia2WebCallEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2WebCallEngine.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B04 /* linia2-call.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = "linia2-call.html"; sourceTree = "<group>"; };
 		56BC684DF14089B05276DFE9 /* Linia2Diagnostics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Diagnostics.swift; sourceTree = "<group>"; };
@@ -311,6 +314,7 @@
 		4C32B0A1C0DE000000000007 /* Linia2FeatureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2FeatureTests.swift; sourceTree = "<group>"; };
 		4C3C1A5000000000000000C1 /* Linia2ChatListTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2ChatListTests.swift; sourceTree = "<group>"; };
 		4C32B0A1C0DE0000000000C1 /* Linia2LaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2LaunchTests.swift; sourceTree = "<group>"; };
+		4C32B0A1C0DE0000000000D1 /* Linia2UpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2UpdateTests.swift; sourceTree = "<group>"; };
 		4C32B0A1C0DE0000000000DB /* Linia2PanicTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2PanicTests.swift; sourceTree = "<group>"; };
 		4C32B0A1C0DE00000000DE51 /* Linia2DesignShots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2DesignShots.swift; sourceTree = "<group>"; };
 		0AE21E4D28D21849008F486C /* TinodiosUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TinodiosUITests.swift; sourceTree = "<group>"; };
@@ -535,6 +539,7 @@
 				20ABF2BB7FB352D4F4F9FBC9 /* Linia2AppLock.swift */,
 				18572233191F3D4D0A49B213 /* Linia2Turn.swift */,
 				18572233191F3D4D0A497600 /* Linia2Splash.swift */,
+				18572233191F3D4D0A497A01 /* Linia2Update.swift */,
 				A1B2C3D4E5F60718293A4B02 /* Linia2WebCallEngine.swift */,
 				A1B2C3D4E5F60718293A4B04 /* linia2-call.html */,
 				56BC684DF14089B05276DFE9 /* Linia2Diagnostics.swift */,
@@ -646,6 +651,7 @@
 				4C32B0A1C0DE000000000007 /* Linia2FeatureTests.swift */,
 				4C3C1A5000000000000000C1 /* Linia2ChatListTests.swift */,
 				4C32B0A1C0DE0000000000C1 /* Linia2LaunchTests.swift */,
+				4C32B0A1C0DE0000000000D1 /* Linia2UpdateTests.swift */,
 				4C32B0A1C0DE0000000000DB /* Linia2PanicTests.swift */,
 				4C32B0A1C0DE00000000DE51 /* Linia2DesignShots.swift */,
 				0AE21E4F28D21849008F486C /* TinodiosUITestsLaunchTests.swift */,
@@ -1150,6 +1156,7 @@
 				387DD5718BBAB0D844AB1539 /* Linia2AppLock.swift in Sources */,
 				A8B8E15FA8E4A59F7FFF758B /* Linia2Turn.swift in Sources */,
 				A8B8E15FA8E4A59F7FFF7600 /* Linia2Splash.swift in Sources */,
+				A8B8E15FA8E4A59F7FFF7A02 /* Linia2Update.swift in Sources */,
 				A1B2C3D4E5F60718293A4B01 /* Linia2WebCallEngine.swift in Sources */,
 				6776A1BEBBD9582FF686DABE /* Linia2Diagnostics.swift in Sources */,
 				FC8D3A743D8C755A24A130A1 /* Linia2Registration.swift in Sources */,
@@ -1272,6 +1279,7 @@
 				4C32B0A1C0DE000000000008 /* Linia2FeatureTests.swift in Sources */,
 				4C3C1A5000000000000000C2 /* Linia2ChatListTests.swift in Sources */,
 				4C32B0A1C0DE0000000000C2 /* Linia2LaunchTests.swift in Sources */,
+				4C32B0A1C0DE0000000000D2 /* Linia2UpdateTests.swift in Sources */,
 				4C32B0A1C0DE0000000000DC /* Linia2PanicTests.swift in Sources */,
 				4C32B0A1C0DE00000000DE52 /* Linia2DesignShots.swift in Sources */,
 			);
