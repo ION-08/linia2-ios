@@ -36,6 +36,12 @@ class ChatListViewCell: UITableViewCell {
         super.awakeFromNib()
         iconMuted.tintColor = UIColor.init(fromHexCode: 0xFFCCCCCC)
         iconBlocked.tintColor = iconMuted.tintColor
+        // LINIA2: имя не заезжает под время (справа: время 20 pt от края + ширина ~45) — обрезается «…»;
+        // нужно и при свайпе (строка сжимается — Linia2ChatListActions.swift, L2SwipeHost)
+        title.setContentCompressionResistancePriority(.defaultLow - 1, for: .horizontal)
+        let maxName = title.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -72)
+        maxName.priority = .required
+        maxName.isActive = true
     }
 
     // LINIA2: свой свайп с кнопками (Linia2ChatListActions.swift, L2SwipeHost)

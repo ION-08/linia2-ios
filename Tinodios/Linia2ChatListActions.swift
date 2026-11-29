@@ -458,12 +458,14 @@ final class L2SwipeHost: NSObject, UIGestureRecognizerDelegate {
         guard let c = cell else { return }
         offset = o
         let r = abs(o), h = c.bounds.height, w = c.bounds.width
-        // строка сдвигается и сжимается, а не уезжает за край: свайп вправо — аватар и имя видны (имя — с «…»);
-        // свайп влево — за край уходит только аватар, имя прижимается к левому краю, время — у кнопок
+        // строка сдвигается и сжимается, а не уезжает за край (имя обрезается «…» за 12 pt до кнопок/края экрана —
+        // ChatListViewCell: имя ≤ край − 72): свайп вправо — аватар и имя видны, время уходит за правый край;
+        // свайп влево — за край уходит только аватар, имя прижимается к левому краю, время — под кнопками.
         let slide = leading ? 0 : min(r, avatarSlide)
+        let hide: CGFloat = r > 0 ? min(r, 60) : 0
         var f = c.contentView.frame
         f.origin.x = leading ? r : -slide
-        f.size.width = w - r + slide
+        f.size.width = max(180, w - r + slide + hide)   // не меньше аватара + имени + времени (иначе конфликт ограничений)
         if c.contentView.frame != f {
             c.contentView.frame = f
             c.contentView.layoutIfNeeded()
