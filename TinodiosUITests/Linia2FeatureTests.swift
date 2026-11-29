@@ -390,12 +390,12 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     // MARK: - Вставка из буфера и меню фото (L2_UI1129 / L2_MEDIAMENU, 1021 — как в вебе)
 
     /// Картинка в общий буфер обмена симулятора (тестовый процесс и приложение — один буфер).
-    private func putImageOnPasteboard() {
-        let img = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 100)).image { c in
+    private func putImageOnPasteboard(_ size: CGSize = CGSize(width: 160, height: 100)) {
+        let img = UIGraphicsImageRenderer(size: size).image { c in
             UIColor(red: 0.17, green: 0.88, blue: 0.5, alpha: 1).setFill()
-            c.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
+            c.fill(CGRect(origin: .zero, size: size))
             UIColor.black.setFill()
-            c.fill(CGRect(x: 20, y: 45, width: 120, height: 10))
+            c.fill(CGRect(x: size.width * 0.12, y: size.height * 0.45, width: size.width * 0.76, height: max(10, size.height * 0.1)))
         }
         UIPasteboard.general.setData(img.pngData()!, forPasteboardType: "public.png")
     }
@@ -902,6 +902,131 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         openMenu(on: text)
         wait(any("l2.menu.copy"), "«Копировать»").tap()
         assertMenuClosed("выбор пункта")
+    }
+
+    // MARK: - L2_CTXMENU: меню долгого нажатия как в Telegram — снимок сообщения по центру, реакции над ним, действия под ним
+
+    /// Рамки меню после долгого нажатия: всё в экране, порядок «реакции → снимок → действия» без наложений,
+    /// группа — по центру экрана по вертикали (горизонталь: действия сбоку от снимка).
+    private func assertMenuLayout(_ what: String, landscape: Bool = false) {
+        wait(any("l2.menu.reactions"), "панель реакций (\(what))", timeout: 5)
+        let msgEl = any("l2.menu.message")
+        wait(msgEl, "снимок сообщения (\(what))", timeout: 3)
+        sleep(1)   // анимация появления
+        let win = app.windows.firstMatch.frame
+        let react = any("l2.menu.reactions").frame
+        let list = any("l2.menu.actions").frame
+        let msg = msgEl.frame
+        let info = "\(what): реакции \(react), снимок \(msg), действия \(list), окно \(win)"
+        print("L2_CTXMENU " + info)
+        let top: CGFloat = landscape ? 0 : 20, bottom: CGFloat = landscape ? 0 : 20
+        for (n, f) in [("реакции", react), ("снимок", msg), ("действия", list)] {
+            XCTAssertGreaterThanOrEqual(f.minY, win.minY + top - 0.5, "\(n) выше экрана — \(info)")
+            XCTAssertLessThanOrEqual(f.maxY, win.maxY - bottom + 0.5, "\(n) ниже экрана — \(info)")
+            XCTAssertGreaterThanOrEqual(f.minX, win.minX - 0.5, "\(n) левее экрана — \(info)")
+            XCTAssertLessThanOrEqual(f.maxX, win.maxX + 0.5, "\(n) правее экрана — \(info)")
+            XCTAssertGreaterThan(f.height, 20, "\(n) пустые — \(info)")
+        }
+        XCTAssertFalse(react.insetBy(dx: 0.5, dy: 0.5).intersects(list), "меню перекрывает реакции — \(info)")
+        XCTAssertFalse(msg.insetBy(dx: 0.5, dy: 0.5).intersects(list), "меню перекрывает сообщение — \(info)")
+        XCTAssertLessThanOrEqual(react.maxY, msg.minY + 0.5, "реакции не над сообщением — \(info)")
+        if landscape {
+            XCTAssertTrue(list.minX >= msg.maxX - 0.5 || list.maxX <= msg.minX + 0.5, "действия не сбоку от сообщения — \(info)")
+        } else {
+            XCTAssertLessThanOrEqual(msg.maxY, list.minY + 0.5, "действия не под сообщением — \(info)")
+            let mid = (react.minY + list.maxY) / 2
+            XCTAssertLessThan(abs(mid - win.midY), 60, "меню с сообщением не по центру экрана по вертикали — \(info)")
+        }
+    }
+
+    private func closeMenuByBackdrop(_ what: String) {
+        any("l2.menu.backdrop").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: any("l2.menu.reactions"))
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(any("l2.menu.message").exists, "снимок сообщения остался после закрытия (\(what))")
+    }
+
+    /// Мои сообщения с меткой, видимые в ленте, сверху вниз (по одному элементу на сообщение).
+    private func visibleMessages(_ prefix: String) -> [XCUIElement] {
+        let win = app.windows.firstMatch.frame
+        let all = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", prefix)).allElementsBoundByIndex
+        var seen: [String: XCUIElement] = [:]
+        for e in all where e.exists && e.isHittable {
+            let f = e.frame
+            guard f.height > 8, f.height < 200, f.minY > win.minY + win.height * 0.12, f.maxY < win.maxY - 90 else { continue }
+            let key = e.label
+            if let old = seen[key], old.frame.height <= f.height { continue }
+            seen[key] = e
+        }
+        return seen.values.sorted { $0.frame.midY < $1.frame.midY }
+    }
+
+    func testU4_MessageMenuSnapshotCentered() {
+        openPeerChat()
+        let prefix = "Ктх\(Self.stamp)-"
+        for i in 1...9 { send(prefix + "\(i)") }
+        sleep(3)   // подтверждение сервером (реакции — только у отправленных)
+        let first = visibleMessages(prefix)
+        XCTAssertGreaterThanOrEqual(first.count, 3, "мало видимых сообщений для проверки: \(first.count)")
+        guard first.count >= 3 else { screenshot("ctx-мало-сообщений"); return }
+        for where_ in ["вверху", "в середине", "внизу"] {
+            // Каждый раз заново: после закрытия меню возвращается клавиатура и лента сдвигается.
+            let msgs = visibleMessages(prefix)
+            guard msgs.count >= 1 else { XCTFail("нет видимых сообщений (\(where_))"); continue }
+            let el = where_ == "вверху" ? msgs.first! : (where_ == "внизу" ? msgs.last! : msgs[msgs.count / 2])
+            let label = el.label
+            screenshot("ctx-before-" + where_)
+            el.press(forDuration: 1.0)
+            assertMenuLayout("сообщение " + where_ + " «\(label)»")
+            screenshot("ctx-menu-" + where_)
+            closeMenuByBackdrop(where_)
+        }
+
+        // Высокое фото: снимок уменьшается, всё в экране и по центру.
+        putImageOnPasteboard(CGSize(width: 300, height: 1400))
+        pasteIntoInput()
+        wait(any("l2.preview.send"), "предпросмотр картинки", timeout: 10).tap()
+        wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат", timeout: 15)
+        sleep(5)
+        let cells = app.collectionViews.firstMatch.cells.allElementsBoundByIndex.filter { $0.isHittable }
+        if let last = cells.max(by: { $0.frame.maxY < $1.frame.maxY }) {
+            last.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).press(forDuration: 1.0)
+            assertMenuLayout("высокое фото")
+            let msg = any("l2.menu.message").frame
+            XCTAssertLessThan(msg.height, app.windows.firstMatch.frame.height * 0.75, "снимок фото не уменьшен: \(msg)")
+            screenshot("ctx-menu-photo")
+            closeMenuByBackdrop("фото")
+        } else {
+            XCTFail("нет сообщений в ленте после фото")
+        }
+
+        // Горизонталь: действия сбоку от снимка, всё в экране.
+        // Клавиатура в горизонтали закрыла бы почти всю ленту — сначала убрать её.
+        if app.keyboards.count > 0 {
+            let cv = app.collectionViews.firstMatch
+            cv.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: cv.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.0)))
+            sleep(1)
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait; sleep(1) }
+        sleep(2)
+        screenshot("ctx-landscape-chat")
+        if let el = visibleMessagesLandscape(prefix) {
+            el.press(forDuration: 1.0)
+            assertMenuLayout("горизонталь", landscape: true)
+            screenshot("ctx-menu-landscape")
+            closeMenuByBackdrop("горизонталь")
+        } else {
+            // Не ошибка меню: в горизонтали лента может не показать подходящее сообщение (клавиатура/прокрутка).
+            print("L2_CTXMENU горизонталь: видимое сообщение не найдено — проверка пропущена")
+        }
+    }
+
+    private func visibleMessagesLandscape(_ prefix: String) -> XCUIElement? {
+        let win = app.windows.firstMatch.frame
+        let all = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", prefix)).allElementsBoundByIndex
+        return all.filter { $0.exists && $0.isHittable && $0.frame.height > 8 && $0.frame.height < 120
+            && $0.frame.minY > win.minY + 60 && $0.frame.maxY < win.maxY - 70 }.last
     }
 
     // MARK: - Список чатов: одинаковая высота строк, текст по центру с аватаром, без двойного эмодзи

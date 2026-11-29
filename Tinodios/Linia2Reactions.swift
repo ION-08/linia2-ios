@@ -181,20 +181,33 @@ final class Linia2MessageMenuViewController: UIViewController {
     private let actions: [Linia2MenuAction]
     var onReact: ((String) -> Void)?
     var onAction: ((Selector) -> Void)?
+    /// Меню закрыто; true — выбран пункт или реакция (а не тап по фону / свайп).
+    var onDismiss: ((Bool) -> Void)?
+    private var byAction = false
 
-    private let column = UIStackView()
     private let reactBox = UIView()
     private let moreRow = UIStackView()
     private var reactButtons: [UIButton] = []
-    private var listHeight: NSLayoutConstraint?
-    /// Дизайн: верх меню и допустимые границы (меню целиком в экране и над строкой ввода).
-    private var columnTop: NSLayoutConstraint?
-    private var minTop: CGFloat = 0
-    private var maxBottom: CGFloat = 0
     private weak var listHolder: UIView?
+    /// L2_CTXMENU (1023): «снимок» сообщения по центру экрана, над ним — реакции, под ним — действия (как в Telegram).
+    private let snapshot: UIView?
+    /// Исходный пузырь в ленте: скрыт, пока открыто меню (снимок «вылетает» из его места и возвращается обратно).
+    private weak var sourceView: UIView?
+    private let blur = UIVisualEffectView(effect: nil)
+    private let blurEffect = UIBlurEffect(style: .systemUltraThinMaterial)
+    private let dim = UIView()
+    private var snapTarget: CGRect = .zero
+    private var reactTarget: CGRect = .zero
+    private var listTarget: CGRect = .zero
+    private var laidOutSize: CGSize = .zero
+    private var appeared = false
+    private var dismissing = false
 
-    init(anchor: CGRect, primary: [String], more: [String], fullList: Bool, selected: Set<String>, actions: [Linia2MenuAction]) {
+    init(anchor: CGRect, primary: [String], more: [String], fullList: Bool, selected: Set<String>, actions: [Linia2MenuAction],
+         snapshot: UIView? = nil, sourceView: UIView? = nil) {
         self.anchor = anchor
+        self.snapshot = snapshot
+        self.sourceView = sourceView
         self.primary = primary
         self.more = more
         self.fullList = fullList
@@ -202,7 +215,7 @@ final class Linia2MessageMenuViewController: UIViewController {
         self.actions = actions
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
-        modalTransitionStyle = .crossDissolve
+        modalTransitionStyle = .crossDissolve   // показ/скрытие анимируются сами (снимок, фон, панели) — present(animated: false)
         // Строка состояния скрыта, пока открыто меню: иначе касание у верхнего края забирает система
         // («прокрутить наверх») — фон-«закрыть» его не получал, меню оставалось открытым, и следующее
         // долгое нажатие по сообщению попадало в фон меню (меню закрывалось, а не открывалось новое).
@@ -257,12 +270,17 @@ final class Linia2MessageMenuViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "l2.menu"
-        // Размытие фона, как в Telegram.
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        // Размытие фона, как в Telegram (светлое в светлой теме, тёмное — в тёмной); появляется плавно.
+        view.backgroundColor = .clear
         blur.frame = view.bounds
         blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(blur)
-        view.backgroundColor = UIColor.black.withAlphaComponent(0.25)
+        dim.frame = view.bounds
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dim.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor.black.withAlphaComponent(0.35) : UIColor.black.withAlphaComponent(0.12) }
+        dim.isUserInteractionEnabled = false
+        dim.alpha = 0
+        view.addSubview(dim)
         // Закрытие: тап по затемнённому фону, свайп вниз, после выбора пункта или реакции.
         let backdrop = UIButton(type: .custom)
         backdrop.frame = view.bounds
@@ -288,10 +306,21 @@ final class Linia2MessageMenuViewController: UIViewController {
             emojiSide = max(36, min(46, fit.rounded(.down)))   // не влезло и при 36 — ряд прокручивается
         }
 
-        column.axis = .vertical
-        column.spacing = 10
-        column.alignment = .fill
-        column.translatesAutoresizingMaskIntoConstraints = false
+        // Снимок сообщения — над фоном-«закрыть», под панелями.
+        if let snap = snapshot {
+            snap.isUserInteractionEnabled = false
+            snap.isAccessibilityElement = true
+            snap.accessibilityIdentifier = "l2.menu.message"
+            snap.accessibilityLabel = "Выбранное сообщение"
+            snap.accessibilityTraits = .none
+            snap.layer.shadowColor = UIColor.black.cgColor
+            snap.layer.shadowOpacity = 0.18
+            snap.layer.shadowRadius = 10
+            snap.layer.shadowOffset = CGSize(width: 0, height: 3)
+            snap.bounds = CGRect(origin: .zero, size: anchor.size)
+            snap.center = CGPoint(x: anchor.midX, y: anchor.midY)
+            view.addSubview(snap)
+        }
 
         // Тёмная «пилюля» с эмодзи: первый ряд + «+».
         if !primary.isEmpty {
@@ -326,13 +355,14 @@ final class Linia2MessageMenuViewController: UIViewController {
             inner.axis = .vertical
             inner.spacing = 2
             inner.translatesAutoresizingMaskIntoConstraints = false
+            reactBox.translatesAutoresizingMaskIntoConstraints = true
             reactBox.addSubview(inner)
             NSLayoutConstraint.activate([
                 inner.topAnchor.constraint(equalTo: reactBox.topAnchor, constant: 2),
                 inner.bottomAnchor.constraint(equalTo: reactBox.bottomAnchor, constant: -2),
                 inner.leadingAnchor.constraint(equalTo: reactBox.leadingAnchor, constant: 4),
                 inner.trailingAnchor.constraint(equalTo: reactBox.trailingAnchor, constant: -4)])
-            column.addArrangedSubview(reactBox)
+            view.addSubview(reactBox)
         }
 
         // Действия.
@@ -368,7 +398,10 @@ final class Linia2MessageMenuViewController: UIViewController {
             b.accessibilityIdentifier = "l2.menu." + a.id
             b.accessibilityLabel = a.title
             let sel = a.action
-            b.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) { self?.onAction?(sel) } }, for: .touchUpInside)
+            b.addAction(UIAction { [weak self] _ in
+                self?.byAction = true
+                self?.dismiss(animated: true) { self?.onAction?(sel) }
+            }, for: .touchUpInside)
             list.addArrangedSubview(b)
             if i < actions.count - 1 {
                 let sep = UIView()
@@ -385,54 +418,158 @@ final class Linia2MessageMenuViewController: UIViewController {
         listScroll.accessibilityIdentifier = "l2.menu.actions"
         listBox.addSubview(listScroll)
         listScroll.addSubview(list)
-        let lh = listScroll.heightAnchor.constraint(equalToConstant: CGFloat(actions.count) * 46.5)
-        listHeight = lh
         NSLayoutConstraint.activate([
             listScroll.topAnchor.constraint(equalTo: listBox.topAnchor), listScroll.bottomAnchor.constraint(equalTo: listBox.bottomAnchor),
             listScroll.leadingAnchor.constraint(equalTo: listBox.leadingAnchor), listScroll.trailingAnchor.constraint(equalTo: listBox.trailingAnchor),
-            lh,
             list.topAnchor.constraint(equalTo: listScroll.contentLayoutGuide.topAnchor),
             list.bottomAnchor.constraint(equalTo: listScroll.contentLayoutGuide.bottomAnchor),
             list.leadingAnchor.constraint(equalTo: listScroll.contentLayoutGuide.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: listScroll.contentLayoutGuide.trailingAnchor),
             list.widthAnchor.constraint(equalTo: listScroll.frameLayoutGuide.widthAnchor)])
         if !actions.isEmpty {
-            let holder = UIView()
             listHolder = listBox
-            holder.addSubview(listBox)
-            listBox.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                listBox.topAnchor.constraint(equalTo: holder.topAnchor), listBox.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
-                listBox.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
-                listBox.widthAnchor.constraint(equalToConstant: min(250, width))])
-            column.addArrangedSubview(holder)
+            listBox.translatesAutoresizingMaskIntoConstraints = true
+            view.addSubview(listBox)
         }
-        view.addSubview(column)
+        // До показа: панели прозрачные, снимок — на месте сообщения в ленте. Начальные размеры — по содержимому
+        // (рамки задаёт раскладка; нулевая рамка давала бы конфликт ограничений внутри пилюли).
+        reactBox.frame = CGRect(x: 0, y: 0, width: width, height: 56)
+        listBox.frame = CGRect(x: 0, y: 0, width: min(250, width), height: max(1, CGFloat(actions.count) * Self.rowH))
+        for v in [reactBox, listBox] { v.alpha = 0 }
+    }
 
-        let safe = view.safeAreaLayoutGuide.layoutFrame.isEmpty ? view.bounds.insetBy(dx: 0, dy: 50) : view.safeAreaLayoutGuide.layoutFrame
-        // Список действий не выше экрана (SE, крупный шрифт) — иначе прокрутка.
-        // Дизайн: строка ввода чата остаётся поверх меню — низ меню держим над ней (~64 pt + зазор).
-        let bottomLimit = safe.maxY - 72
-        minTop = safe.minY + 8
-        maxBottom = bottomLimit
-        let reactH: CGFloat = primary.isEmpty ? 0 : 66 + column.spacing
-        let listMax = max(140, bottomLimit - minTop - reactH)
-        let listH = min(CGFloat(actions.count) * 46.5, listMax)
-        listHeight?.constant = listH
-        let height = reactH + listH
-        var y = anchor.maxY + 8
-        if y + height > bottomLimit { y = anchor.minY - height - 8 }
-        y = max(minTop, min(y, bottomLimit - height))
-        let top = column.topAnchor.constraint(equalTo: view.topAnchor, constant: y)
-        columnTop = top
-        NSLayoutConstraint.activate([
-            column.widthAnchor.constraint(equalToConstant: width),
-            column.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            top])
+    // MARK: L2_CTXMENU — раскладка: [реакции] / [снимок] / [действия], всё в safe area
+
+    private static let gap: CGFloat = 8
+    private static let rowH: CGFloat = 46.5
+
+    /// Ширина пилюли реакций по содержимому (как в Telegram), не шире экрана.
+    private func reactSize(maxW: CGFloat) -> CGSize {
+        guard !primary.isEmpty, reactBox.superview != nil else { return .zero }
+        let plusW: CGFloat = (!more.isEmpty || fullList) ? 48 : 0
+        let w = min(maxW, 8 + 12 + plusW + CGFloat(primary.count) * emojiSide)
+        let h = reactBox.systemLayoutSizeFitting(CGSize(width: w, height: 0), withHorizontalFittingPriority: .required,
+                                                 verticalFittingPriority: .fittingSizeLevel).height
+        return CGSize(width: w, height: max(56, h))
+    }
+
+    /// Расчёт целевых рамок снимка, реакций и списка. Геометрия — в Linia2MenuLayout.
+    private func computeLayout() {
+        let ins = view.window?.safeAreaInsets ?? view.safeAreaInsets
+        let area = view.bounds.inset(by: UIEdgeInsets(top: ins.top + Self.gap, left: ins.left + 12,
+                                                      bottom: ins.bottom + Self.gap, right: ins.right + 12))
+        let tc = traitCollection
+        let side = (tc.horizontalSizeClass == .regular && tc.verticalSizeClass == .regular) || tc.verticalSizeClass == .compact
+        let r = Linia2MenuLayout.compute(area: area, anchor: anchor, react: reactSize(maxW: area.width),
+                                         listW: actions.isEmpty ? 0 : min(250, area.width),
+                                         listH: CGFloat(actions.count) * Self.rowH,
+                                         side: side, keepInPlace: tc.horizontalSizeClass == .regular && tc.verticalSizeClass == .regular)
+        snapTarget = r.snap
+        reactTarget = r.react
+        listTarget = r.list
+        laidOutSize = view.bounds.size
+    }
+
+    private func place(_ snap: UIView, _ f: CGRect) {
+        let s = anchor.width > 0 ? f.width / anchor.width : 1
+        snap.transform = CGAffineTransform(scaleX: s, y: s)
+        snap.center = CGPoint(x: f.midX, y: f.midY)
+    }
+
+    private func applyTargets() {
+        if let snap = snapshot { place(snap, snapTarget) }
+        reactBox.transform = .identity
+        listHolder?.transform = .identity
+        reactBox.frame = reactTarget
+        listHolder?.frame = listTarget
+    }
+
+    /// Панели «вырастают» со стороны снимка.
+    private func shrunk(_ v: UIView, toward y: CGFloat) -> CGAffineTransform {
+        let dy = (y - v.frame.midY) * 0.3
+        return CGAffineTransform(translationX: 0, y: dy).scaledBy(x: 0.6, y: 0.6)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard !dismissing, view.bounds.size != laidOutSize else { return }
+        computeLayout()
+        if appeared { applyTargets() }   // поворот / смена размера окна — без анимации
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        sourceView?.alpha = 0
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self, self.appeared, !self.dismissing else { return }
+            self.computeLayout()
+            self.applyTargets()
+        })
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if presentingViewController == nil || isBeingDismissed {
+            sourceView?.alpha = 1
+            let cb = onDismiss
+            onDismiss = nil
+            cb?(byAction)
+        }
+    }
+
+    /// Закрытие: снимок возвращается на место сообщения, панели и размытие гаснут.
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        guard flag, appeared, !dismissing, presentedViewController == nil else {
+            if presentedViewController == nil { sourceView?.alpha = 1 }
+            super.dismiss(animated: flag, completion: completion)
+            return
+        }
+        dismissing = true
+        view.isUserInteractionEnabled = false
+        var back = anchor
+        if let src = sourceView, src.window != nil { back = src.convert(src.bounds, to: view) }
+        let snapMid = snapTarget.midY
+        UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            if let snap = self.snapshot {
+                let s = self.anchor.width > 0 ? back.width / self.anchor.width : 1
+                snap.transform = CGAffineTransform(scaleX: s, y: s)
+                snap.center = CGPoint(x: back.midX, y: back.midY)
+                snap.layer.shadowOpacity = 0
+            }
+            for v in [self.reactBox, self.listHolder].compactMap({ $0 }) {
+                v.alpha = 0
+                v.transform = self.shrunk(v, toward: snapMid)
+            }
+            self.blur.effect = nil
+            self.dim.alpha = 0
+        } completion: { _ in
+            self.sourceView?.alpha = 1
+            self.snapshot?.alpha = 0
+            super.dismiss(animated: false, completion: completion)
+        }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // L2_CTXMENU: снимок «вылетает» с места сообщения в центр, панели вырастают от него, фон размывается.
+        view.layoutIfNeeded()
+        computeLayout()
+        reactBox.frame = reactTarget
+        listHolder?.frame = listTarget
+        let snapMid = snapTarget.midY
+        for v in [reactBox, listHolder].compactMap({ $0 }) { v.transform = shrunk(v, toward: snapMid) }
+        appeared = true
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.82, initialSpringVelocity: 0.3,
+                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+            if let snap = self.snapshot { self.place(snap, self.snapTarget) }
+            for v in [self.reactBox, self.listHolder].compactMap({ $0 }) { v.alpha = 1; v.transform = .identity }
+            self.dim.alpha = 1
+        }
+        UIView.animate(withDuration: 0.3) { self.blur.effect = self.blurEffect }
         // Эмодзи появляются с лёгким «прыжком».
         for (i, b) in reactButtons.enumerated() {
             b.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
@@ -473,19 +610,10 @@ final class Linia2MessageMenuViewController: UIViewController {
         }
         moreRow.tag = 1
         inner.addSubview(moreRow)   // признак, что второй ряд уже показан
-        // Дизайн: второй ряд делает меню выше — сдвигаем вверх, а если не хватает места, укорачиваем список
-        // (раньше «Информация» уходила под строку ввода).
-        view.layoutIfNeeded()
-        var overflow = column.frame.maxY - maxBottom
-        if overflow > 0, let top = columnTop {
-            let up = min(overflow, top.constant - minTop)
-            top.constant -= up
-            overflow -= up
-        }
-        if overflow > 0, let lh = listHeight {
-            lh.constant = max(140, lh.constant - overflow)
-        }
-        UIView.animate(withDuration: 0.25) { rows.forEach { $0.alpha = 1 }; self.view.layoutIfNeeded() }
+        // Второй ряд делает пилюлю выше — раскладка пересчитывается (снимок уменьшается/сдвигается, список
+        // укорачивается и прокручивается), всё остаётся в экране.
+        computeLayout()
+        UIView.animate(withDuration: 0.25) { rows.forEach { $0.alpha = 1 }; self.applyTargets(); self.view.layoutIfNeeded() }
         for b in reactButtons.suffix(more.count) {
             b.transform = CGAffineTransform(scaleX: 0.4, y: 0.4)
             UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.55, initialSpringVelocity: 0.8, options: []) { b.transform = .identity }
@@ -497,6 +625,7 @@ final class Linia2MessageMenuViewController: UIViewController {
         picker.onPick = { [weak self] e in
             // Закрыть и список эмодзи, и само меню.
             guard let self = self else { return }
+            self.byAction = true
             let react = self.onReact
             if let host = self.presentingViewController {
                 host.dismiss(animated: true) { react?(e) }
@@ -510,6 +639,7 @@ final class Linia2MessageMenuViewController: UIViewController {
     /// Эмодзи увеличивается, подпрыгивает и «летит» в сообщение; лёгкая вибрация.
     private func pick(_ e: String, from b: UIButton) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        byAction = true
         let fly = UILabel()
         fly.text = e
         fly.font = .systemFont(ofSize: 36)
@@ -517,7 +647,7 @@ final class Linia2MessageMenuViewController: UIViewController {
         fly.center = b.convert(CGPoint(x: b.bounds.midX, y: b.bounds.midY), to: view)
         view.addSubview(fly)
         b.alpha = 0
-        let target = CGPoint(x: anchor.midX, y: anchor.maxY)
+        let target = snapshot != nil ? CGPoint(x: snapTarget.midX, y: snapTarget.maxY) : CGPoint(x: anchor.midX, y: anchor.maxY)
         UIView.animateKeyframes(withDuration: 0.55, delay: 0, options: [.calculationModeCubic]) {
             UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: 0.3) {
                 fly.transform = CGAffineTransform(scaleX: 1.6, y: 1.6)
@@ -551,6 +681,67 @@ final class Linia2MessageMenuViewController: UIViewController {
     override func accessibilityPerformEscape() -> Bool {
         dismiss(animated: true)
         return true
+    }
+}
+
+/// L2_CTXMENU (1023): геометрия меню сообщения, как в Telegram.
+/// Телефон (портрет): сверху вниз [реакции] [снимок сообщения] [действия], группа — по центру safe area по вертикали;
+/// высокий снимок (большое фото, крупный шрифт) уменьшается, чтобы всё поместилось; не помещается и при мин. снимке —
+/// список действий укорачивается (прокрутка). По горизонтали — со стороны сообщения (своё — справа, чужое — слева).
+/// iPad / горизонталь (side): реакции над снимком, действия — сбоку от него (как popover); на iPad снимок остаётся у
+/// своего места в ленте (keepInPlace), только сдвигается в экран.
+struct Linia2MenuLayout {
+    let snap: CGRect
+    let react: CGRect
+    let list: CGRect
+
+    static func compute(area: CGRect, anchor: CGRect, react rs: CGSize, listW: CGFloat, listH natural: CGFloat,
+                        side: Bool, keepInPlace: Bool) -> Linia2MenuLayout {
+        let gap: CGFloat = 8
+        let s0 = CGSize(width: max(1, anchor.width), height: max(1, anchor.height))
+        let outgoing = anchor.midX > area.midX
+        let hasReact = rs.height > 0
+        let hasList = listW > 0 && natural > 0
+        let rH = hasReact ? rs.height + gap : 0
+        func clampX(_ x: CGFloat, _ w: CGFloat) -> CGFloat { max(area.minX, min(x, area.maxX - w)) }
+        func clampY(_ y: CGFloat, _ h: CGFloat) -> CGFloat { max(area.minY, min(y, area.maxY - h)) }
+        func alignX(_ w: CGFloat, to f: CGRect) -> CGFloat { clampX(outgoing ? f.maxX - w : f.minX, w) }
+        func reactFrame(_ y: CGFloat, _ snap: CGRect) -> CGRect {
+            hasReact ? CGRect(x: alignX(rs.width, to: snap), y: y, width: rs.width, height: rs.height) : .zero
+        }
+
+        // Колонка [реакции / снимок] и список действий рядом с ней (не под пилюлей реакций — без наложений).
+        let rW = hasReact ? rs.width : 0
+        if side && hasList && area.width >= max(rW, 120) + gap + listW {
+            let colMax = area.width - listW - gap
+            let scale = min(1, max(40, area.height - rH) / s0.height, colMax / s0.width)
+            let w = s0.width * scale, h = s0.height * scale
+            let colW = max(w, rW)
+            var cx = outgoing ? min(anchor.maxX, area.maxX) - colW : max(anchor.minX, area.minX)
+            cx = outgoing ? max(cx, area.minX + listW + gap) : min(cx, area.maxX - listW - gap - colW)
+            let groupH = rH + h
+            let top = keepInPlace ? clampY(anchor.minY - rH, groupH) : clampY(area.midY - groupH / 2, groupH)
+            let snap = CGRect(x: outgoing ? cx + colW - w : cx, y: top + rH, width: w, height: h)
+            let react = hasReact ? CGRect(x: outgoing ? cx + colW - rW : cx, y: top, width: rW, height: rs.height) : .zero
+            let lh = min(natural, area.height)
+            let list = CGRect(x: outgoing ? cx - gap - listW : cx + colW + gap, y: clampY(snap.minY, lh), width: listW, height: lh)
+            return Linia2MenuLayout(snap: snap, react: react, list: list)
+        }
+
+        let lGap: CGFloat = hasList ? gap : 0
+        var lh: CGFloat = hasList ? natural : 0
+        let minSnapH = min(s0.height, 100)
+        if area.height - rH - lGap - lh < minSnapH {
+            lh = max(min(natural, 140), area.height - rH - lGap - minSnapH)
+        }
+        let scale = min(1, max(1, area.height - rH - lGap - lh) / s0.height, area.width / s0.width)
+        let w = s0.width * scale, h = s0.height * scale
+        let total = rH + h + lGap + lh
+        let top = clampY(area.midY - total / 2, total)
+        let x = clampX(outgoing ? min(anchor.maxX, area.maxX) - w : max(anchor.minX, area.minX), w)
+        let snap = CGRect(x: x, y: top + rH, width: w, height: h)
+        let list = hasList ? CGRect(x: alignX(listW, to: snap), y: snap.maxY + lGap, width: listW, height: lh) : .zero
+        return Linia2MenuLayout(snap: snap, react: reactFrame(top, snap), list: list)
     }
 }
 
@@ -737,16 +928,47 @@ extension MessageViewController {
         }
         let canReact = cfg.feature("reactions") && seq > 0 && !cell.isDeleted && (messageSeqIdIndex[seq].map { messages[$0].isSynced } ?? false)
         let frame = cell.containerView.convert(cell.containerView.bounds, to: nil)
+        let snap = Self.linia2Snapshot(of: cell.containerView, frame: frame)
+        // L2_CTXMENU: клавиатура закрывается на время меню (иначе закрывала бы его низ) и возвращается,
+        // если меню закрыли без выбора.
+        let hadKeyboard = sendMessageBar.inputField.isFirstResponder
+        if hadKeyboard { sendMessageBar.inputField.resignFirstResponder() }
         let menu = Linia2MessageMenuViewController(anchor: frame,
                                                    primary: canReact ? Self.l2PrimaryReactions : [],
                                                    more: canReact ? Self.l2MoreReactions : [],
                                                    fullList: canReact && cfg.reactionsFullList,
                                                    selected: Set(linia2MyReactions[seq]?.keys.map { $0 } ?? []),
-                                                   actions: actions)
+                                                   actions: actions,
+                                                   snapshot: snap, sourceView: snap != nil ? cell.containerView : nil)
         menu.onReact = { [weak self] e in self?.linia2ToggleReaction(e, on: seq) }
         menu.onAction = { [weak self] sel in self?.linia2Perform(sel, seq: seq) }
+        menu.onDismiss = { [weak self] byAction in
+            if hadKeyboard && !byAction { self?.sendMessageBar.inputField.becomeFirstResponder() }
+        }
         L2.haptic()
-        self.present(menu, animated: true)
+        // L2_CTXMENU: появление анимирует само меню (снимок вылетает из ленты) — без системного crossDissolve.
+        self.present(menu, animated: snap == nil)
+    }
+
+    /// L2_CTXMENU: «снимок» пузыря сообщения (текст, фото, видео, файл, голосовое, звонок) для меню долгого нажатия.
+    /// Пузырь целиком в окне — снимок экрана (drawHierarchy: видны и слои видео); выходит за край (высокое фото) —
+    /// отрисовка слоёв (layer.render), иначе невидимая часть была бы пустой.
+    static func linia2Snapshot(of v: UIView, frame: CGRect) -> UIView? {
+        guard v.bounds.width > 1, v.bounds.height > 1, let win = v.window else { return nil }
+        let fmt = UIGraphicsImageRendererFormat(for: v.traitCollection)
+        fmt.opaque = false
+        // Ограничение памяти: очень высокий пузырь рисуется с меньшим масштабом.
+        let px = v.bounds.width * v.bounds.height * fmt.scale * fmt.scale
+        if px > 12_000_000 { fmt.scale = max(1, (12_000_000 / (v.bounds.width * v.bounds.height)).squareRoot()) }
+        let onScreen = win.bounds.contains(frame.insetBy(dx: 1, dy: 1))
+        let img = UIGraphicsImageRenderer(bounds: v.bounds, format: fmt).image { ctx in
+            if !(onScreen && v.drawHierarchy(in: v.bounds, afterScreenUpdates: false)) {
+                v.layer.render(in: ctx.cgContext)
+            }
+        }
+        let iv = UIImageView(image: img)
+        iv.contentMode = .scaleToFill
+        return iv
     }
 
     /// Свайп вправо по сообщению — «Ответить».
