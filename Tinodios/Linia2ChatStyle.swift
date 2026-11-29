@@ -75,8 +75,9 @@ extension ChatListViewController: UITextFieldDelegate {
         if let b = Linia2Config.shared.banner { parts.append(linia2BannerView(b)) }   // объявление из админки
         if Linia2Config.shared.feature("search") { parts.append(search) } else if !linia2Query.isEmpty { linia2Query = ""; linia2Refilter() }
         parts.append(chips)
-        // «Избранное» (slf) — закреплено сверху, как в Telegram.
-        if Linia2Chrome.savedOn { parts.append(linia2SavedRow()) }
+        // «Архив» и панель «Изменить порядок» (Linia2ChatListController), потом «Избранное» (slf) — закреплено сверху, как в Telegram.
+        parts.append(contentsOf: linia2ExtraHeaderParts())
+        if Linia2Chrome.savedOn && !linia2Sorting { parts.append(linia2SavedRow()) }
         let h = L2TableHeader(parts, spacing: 18)
         h.install(in: tableView)
         linia2Header = h
@@ -89,7 +90,7 @@ extension ChatListViewController: UITextFieldDelegate {
     @objc func linia2ConfigChanged() {
         guard !(tableView.tableHeaderView?.subviews.contains { $0.isFirstResponder } ?? false) else { return }
         linia2InstallHeader()
-        tableView.reloadData()
+        linia2Apply(animated: false)
     }
 
     func linia2LayoutHeaderIfNeeded() {
@@ -103,7 +104,7 @@ extension ChatListViewController: UITextFieldDelegate {
         let saved = Linia2Chrome.savedOn
         return all.filter { t in
             if saved && t.isSlfType { return false }   // показано закреплённой строкой «Избранное» над списком
-            if linia2FilterIndex == 1 && t.unread <= 0 { return false }
+            if linia2FilterIndex == 1 && !Linia2ChatList.hasUnread(t) { return false }   // и «Непрочитано» (linia2-unread)
             guard !q.isEmpty else { return true }
             let name = (t.pub?.fn ?? "").lowercased()
             let tags = (t.tags ?? []).joined(separator: " ").lowercased()
@@ -112,9 +113,8 @@ extension ChatListViewController: UITextFieldDelegate {
     }
 
     func linia2Refilter() {
-        topics = linia2Filtered(linia2All)
-        rowIndex = Dictionary(topics.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { a, _ in a })
-        tableView.reloadData()
+        linia2UpdateArchiveRow()   // «Архив» прячется при фильтре «Непрочитанные»
+        linia2Apply(animated: false)
     }
 
     @objc func linia2SearchChanged(_ f: UITextField) {
@@ -159,6 +159,7 @@ func linia2NameWithoutLeadingEmoji(_ name: String) -> String {
 
 extension ChatListViewCell {
     private static let kTimeTag = 0x4C32
+    private static let kPinTag = 0x4C33
 
     /// Подпись времени справа: сегодня — ЧЧ:ММ, вчера — «Вчера», на неделе — день, иначе — дата.
     static func linia2Time(_ date: Date?) -> String {
@@ -204,9 +205,15 @@ extension ChatListViewCell {
             subtitle.attributedText = m
         }
 
-        // Бейдж непрочитанных — фиолетовый круг.
-        unreadCount.backgroundColor = L2.accent
-        unreadCount.textColor = L2.onAccent
+        // Бейдж непрочитанных — фиолетовый круг; «без звука» — серый (как в Telegram).
+        let l2Grey = UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1)
+        unreadCount.backgroundColor = topic.isMuted ? l2Grey : L2.accent
+        unreadCount.textColor = topic.isMuted ? .white : L2.onAccent
+        // «Непрочитано» (linia2-unread) без новых сообщений — пустой кружок.
+        if topic.unread == 0, Linia2ChatList.isMarkedUnread(topic) {
+            unreadCount.text = " "
+            unreadCount.isHidden = false
+        }
         unreadCount.font = L2.font(13, .bold)
         unreadCount.textAlignment = .center
         unreadCount.layer.cornerRadius = 11
@@ -228,7 +235,27 @@ extension ChatListViewCell {
             time = l
         }
         time?.text = Self.linia2Time(topic.touched)
-        time?.textColor = topic.unread > 0 ? L2.accent : L2.textSecondary
+        time?.textColor = topic.unread > 0 && !topic.isMuted ? L2.accent : L2.textSecondary
+
+        // 📌 закреплённый — на месте счётчика, если непрочитанных нет.
+        var pin = contentView.viewWithTag(Self.kPinTag) as? UIImageView
+        if pin == nil {
+            let v = UIImageView(image: L2.symbol("pin.fill", 13, .semibold))
+            v.tag = Self.kPinTag
+            v.transform = CGAffineTransform(rotationAngle: .pi / 4)
+            v.translatesAutoresizingMaskIntoConstraints = false
+            v.accessibilityIdentifier = "l2.chats.pinIcon"
+            contentView.addSubview(v)
+            // под временем (по центру строки без превью счётчик и время на одной высоте — булавка не должна их закрывать)
+            let anchor: NSLayoutYAxisAnchor = (contentView.viewWithTag(Self.kTimeTag) ?? unreadCount).bottomAnchor
+            NSLayoutConstraint.activate([v.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
+                                         v.topAnchor.constraint(equalTo: anchor, constant: 8)])
+            pin = v
+        }
+        pin?.tintColor = L2.textSecondary
+        pin?.isHidden = !(unreadCount.isHidden && !topic.isArchived && Linia2ChatList.enabled && Linia2ChatList.isPinned(topic.name))
+        accessibilityValue = [topic.isMuted ? "без звука" : nil, pin?.isHidden == false ? "закреплён" : nil,
+                              Linia2ChatList.isMarkedUnread(topic) ? "отмечен непрочитанным" : nil].compactMap { $0 }.joined(separator: ", ")
     }
 }
 

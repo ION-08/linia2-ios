@@ -1,0 +1,291 @@
+//
+//  Linia2ChatListTests.swift
+//  Линия 2.0: список чатов как в Telegram (XCUITest) — свайпы «пилюлями», меню по долгому нажатию, «Архив» сверху,
+//  закреплённые и их порядок, «Убрать звук» на срок, «Прочитано»/«Непрочитано», окно «Удалить у меня / у обоих».
+//  Каждое действие проверяется на сервере вторым клиентом (WebSocket под тем же пользователем A: me desc/sub —
+//  tpin, private, want, read) — то же, что в вебе (web-tests/chatlist-check.mjs).
+//  Чаты: «Собеседник CI» (B) и «Собеседник iOS» (C) из ci/seed-chat.mjs; в конце состояние возвращается
+//  (откреплены, со звуком, не в архиве) — тесты после этого не меняются. Чат не удаляется (только окно и «Отмена»).
+//
+
+import XCTest
+
+/// Второй клиент под тем же пользователем: состояние подписок на сервере.
+final class L2MeState {
+    struct Sub { var priv: [String: Any]; var want: String; var read: Int; var seq: Int; var name: String }
+    var tpin: [String] = []
+    /// me.private: «linia2-arch» / «linia2-mute» / «linia2-unread» {топик: значение}
+    var arch: [String: Any] = [:], mute: [String: Any] = [:], umark: [String: Any] = [:]
+    var subs: [String: Sub] = [:]
+    func byName(_ n: String) -> Sub? { subs.values.first { $0.name == n } }
+    func topic(_ n: String) -> String? { subs.first { $0.value.name == n }?.key }
+
+    static func fetch(login: String, password: String) -> L2MeState? { run(login: login, password: password, reset: []) }
+
+    /// Вернуть исходное состояние: чаты с этими именами — не в архиве, со звуком; закреплённых и отметок нет.
+    @discardableResult
+    static func reset(login: String, password: String, names: [String]) -> L2MeState? { run(login: login, password: password, reset: names) }
+
+    private static func run(login: String, password: String, reset: [String]) -> L2MeState? {
+        let url = URL(string: "wss://v2.chat-linia.site/v0/channels?apikey=AQEAAAABAAD_rAp4DJh05a1HAwFT3A6K")!
+        let task = URLSession.shared.webSocketTask(with: url)
+        task.resume()
+        defer { task.cancel(with: .goingAway, reason: nil) }
+        func send(_ o: [String: Any]) -> Bool {
+            guard let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { return false }
+            let sem = DispatchSemaphore(value: 0); var err: Error?
+            task.send(.string(s)) { e in err = e; sem.signal() }
+            return sem.wait(timeout: .now() + 10) == .success && err == nil
+        }
+        func recv(_ t: TimeInterval) -> [String: Any]? {
+            let sem = DispatchSemaphore(value: 0); var out: [String: Any]?
+            task.receive { r in
+                if case .success(let m) = r, case .string(let s) = m { out = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] }
+                sem.signal()
+            }
+            return sem.wait(timeout: .now() + t) == .success ? out : nil
+        }
+        let st = L2MeState()
+        func until(_ id: String) -> Bool {
+            let end = Date().addingTimeInterval(15)
+            while Date() < end {
+                guard let m = recv(5) else { continue }
+                if let meta = m["meta"] as? [String: Any] {
+                    if let d = meta["desc"] as? [String: Any], let p = d["private"] as? [String: Any] {
+                        st.tpin = p["tpin"] as? [String] ?? []
+                        st.arch = p["linia2-arch"] as? [String: Any] ?? [:]
+                        st.mute = p["linia2-mute"] as? [String: Any] ?? [:]
+                        st.umark = p["linia2-unread"] as? [String: Any] ?? [:]
+                    }
+                    for s in meta["sub"] as? [[String: Any]] ?? [] {
+                        guard let t = s["topic"] as? String else { continue }
+                        let acs = s["acs"] as? [String: Any]
+                        st.subs[t] = Sub(priv: s["private"] as? [String: Any] ?? [:], want: acs?["want"] as? String ?? "",
+                                         read: s["read"] as? Int ?? 0, seq: s["seq"] as? Int ?? 0,
+                                         name: ((s["public"] as? [String: Any])?["fn"] as? String) ?? "")
+                    }
+                }
+                if let c = m["ctrl"] as? [String: Any], c["id"] as? String == id { return (c["code"] as? Int ?? 500) < 300 }
+            }
+            return false
+        }
+        let secret = Data((login + ":" + password).utf8).base64EncodedString()
+        guard send(["hi": ["id": "1", "ver": "0.25"]]), until("1"),
+              send(["login": ["id": "2", "scheme": "basic", "secret": secret]]), until("2"),
+              send(["sub": ["id": "3", "topic": "me", "get": ["what": "desc sub"]]]), until("3") else { return nil }
+        // meta (desc, sub) приходят после ctrl — дочитать
+        func drain() {
+            let end = Date().addingTimeInterval(2)
+            while Date() < end, let m = recv(0.7) {
+                if let meta = m["meta"] as? [String: Any] {
+                    if let d = meta["desc"] as? [String: Any], let p = d["private"] as? [String: Any] {
+                        st.tpin = p["tpin"] as? [String] ?? []
+                        st.arch = p["linia2-arch"] as? [String: Any] ?? [:]
+                        st.mute = p["linia2-mute"] as? [String: Any] ?? [:]
+                        st.umark = p["linia2-unread"] as? [String: Any] ?? [:]
+                    }
+                    for s in meta["sub"] as? [[String: Any]] ?? [] {
+                        guard let t = s["topic"] as? String else { continue }
+                        let acs = s["acs"] as? [String: Any]
+                        st.subs[t] = Sub(priv: s["private"] as? [String: Any] ?? [:], want: acs?["want"] as? String ?? "",
+                                         read: s["read"] as? Int ?? 0, seq: s["seq"] as? Int ?? 0,
+                                         name: ((s["public"] as? [String: Any])?["fn"] as? String) ?? "")
+                    }
+                }
+            }
+        }
+        drain()
+        if !reset.isEmpty {
+            var n = 10
+            for name in reset {
+                guard let t = st.topic(name) else { continue }
+                n += 1
+                _ = send(["set": ["id": "\(n)", "topic": t, "desc": ["private": ["arch": "\u{2421}"]], "sub": ["mode": "JRWPAD"]]]); _ = until("\(n)")
+            }
+            _ = send(["set": ["id": "9", "topic": "me", "desc": ["private": ["tpin": "\u{2421}", "linia2-arch": "\u{2421}", "linia2-mute": "\u{2421}", "linia2-unread": "\u{2421}"]]]])
+            _ = until("9")
+        }
+        return st
+    }
+}
+
+final class TinodiosUITestsChatList: Linia2CallTestBase {
+    private var bName: String { env["L2_PEER_NAME"] ?? "Собеседник CI" }
+    private let cName = "Собеседник iOS"
+
+    private func state(_ what: String, timeout: TimeInterval = 15, _ ok: (L2MeState) -> Bool) -> L2MeState? {
+        let end = Date().addingTimeInterval(timeout)
+        var last: L2MeState?
+        while Date() < end {
+            if let s = L2MeState.fetch(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD")) {
+                last = s
+                if ok(s) { return s }
+            }
+            sleep(1)
+        }
+        XCTFail("сервер: \(what) — не дождались (tpin=\(last?.tpin ?? []), subs=\(last?.subs.mapValues { "\($0.name) want=\($0.want) read=\($0.read)/\($0.seq) priv=\($0.priv)" } ?? [:]))")
+        return last
+    }
+
+    private func row(_ name: String) -> XCUIElement {
+        let byId = app.cells["l2.chats.row." + name].firstMatch
+        if byId.exists { return byId }
+        return app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", name)).firstMatch
+    }
+
+    private func swipeButton(_ label: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    /// Кнопки свайпа (картинки-пилюли без подписи) — по положению: в полосе строки, слева направо.
+    private func swipeButtons(_ cell: XCUIElement) -> [XCUIElement] {
+        let f = cell.frame
+        return app.buttons.allElementsBoundByIndex.filter {
+            let b = $0.frame
+            return b.width > 20 && b.width < f.width * 0.6 && abs(b.midY - f.midY) < f.height / 2 && b.height > f.height * 0.4
+        }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    /// Свайп по строке: dx > 0 — вправо. full — до конца (выполнить крайнее действие).
+    private func swipe(_ cell: XCUIElement, right: Bool, full: Bool = false) {
+        let y = 0.5
+        let from = cell.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.15 : 0.85, dy: y))
+        let to = cell.coordinate(withNormalizedOffset: CGVector(dx: right ? (full ? 1.3 : 0.6) : (full ? -0.3 : 0.4), dy: y))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: full ? .fast : .default, thenHoldForDuration: 0.1)
+        sleep(1)
+    }
+
+    /// Нажать кнопку свайпа по подписи; если подписи нет (картинка-пилюля) — по положению.
+    private func tapSwipe(_ cell: XCUIElement, _ label: String, index: Int, count: Int, right: Bool) {
+        let b = swipeButton(label)
+        if b.waitForExistence(timeout: 2) { b.tap(); return }
+        let list = swipeButtons(cell)
+        if list.count == count { list[index].tap(); return }
+        let f = cell.frame, w: CGFloat = 76
+        let x = right ? f.minX + w * (CGFloat(index) + 0.5) : f.maxX - w * CGFloat(count) + w * (CGFloat(index) + 0.5)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: f.midY)).tap()
+    }
+
+    private func pickSheet(_ title: String) {
+        let b = app.sheets.buttons[title].firstMatch.exists ? app.sheets.buttons[title].firstMatch : app.buttons[title].firstMatch
+        wait(b, "«\(title)»", timeout: 8).tap()
+        sleep(1)
+    }
+
+    private func openList() {
+        L2MeState.reset(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"), names: [bName, cName])
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        tab("l2.tab.chats").tap(); sleep(2)
+        wait(row(bName), "строка «\(bName)»", timeout: 30)
+        wait(row(cName), "строка «\(cName)»", timeout: 30)
+    }
+
+    func testCL1_SwipesPillsMuteReadPin() {
+        openList()
+        // свайп влево — справа «Убрать звук» / «Удалить» / «В архив»
+        swipe(row(bName), right: false)
+        screenshot("chatlist-swipe-left")
+        let n = swipeButtons(row(bName)).count
+        XCTAssertTrue(n == 3 || (swipeButton("Убрать звук").exists && swipeButton("В архив").exists), "свайп влево: не 3 кнопки (\(n))")
+        tapSwipe(row(bName), "Убрать звук", index: 0, count: 3, right: false)
+        pickSheet("На 1 час")
+        let t0 = Int64(Date().timeIntervalSince1970 * 1000)
+        if let s = state("«\(bName)» без звука на 1 час", { s in s.byName(self.bName).map { !$0.want.contains("P") } == true && s.topic(self.bName).map { s.mute[$0] != nil } == true }),
+           let tb = s.topic(bName) {
+            let until = (s.mute[tb] as? NSNumber)?.int64Value ?? 0
+            XCTAssertLessThan(abs(until - (t0 + 3_600_000)), 120_000, "linia2-mute-until не ≈ сейчас + 1 ч: \(until)")
+        }
+        sleep(1)
+        screenshot("chatlist-muted")
+        // включить звук — свайп влево, «Включить звук»
+        swipe(row(bName), right: false)
+        tapSwipe(row(bName), "Включить звук", index: 0, count: 3, right: false)
+        _ = state("«\(bName)» со звуком, срок убран", { s in s.byName(self.bName).map { $0.want.contains("P") } == true && s.topic(self.bName).map { s.mute[$0] == nil } == true })
+
+        // свайп вправо — «Прочитано»/«Непрочитано», «Закрепить»
+        swipe(row(cName), right: true)
+        screenshot("chatlist-swipe-right")
+        tapSwipe(row(cName), "Закрепить", index: 1, count: 2, right: true)
+        _ = state("«\(cName)» закреплён", { s in s.topic(self.cName).map { s.tpin.contains($0) } ?? false })
+        sleep(1)
+        let cells = app.tables.firstMatch.cells
+        XCTAssertTrue(cells.element(boundBy: 0).label.contains(cName) || cells.element(boundBy: 0).identifier.contains(cName), "закреплённый «\(cName)» не первый в списке")
+        // длинный свайп вправо — «Прочитано»/«Непрочитано» (крайняя)
+        let before = L2MeState.fetch(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"))?.byName(cName)
+        let st0 = L2MeState.fetch(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"))
+        let wasUnread = (before.map { $0.read < $0.seq } ?? false) || (st0?.topic(cName).map { st0?.umark[$0] as? Bool == true } ?? false)
+        swipe(row(cName), right: true, full: true)
+        if wasUnread {
+            _ = state("длинный свайп вправо → «Прочитано»", { s in s.byName(self.cName).map { $0.read >= $0.seq } == true && s.topic(self.cName).map { s.umark[$0] == nil } == true })
+        } else {
+            _ = state("длинный свайп вправо → «Непрочитано»", { s in s.topic(self.cName).map { s.umark[$0] as? Bool == true } == true })
+            swipe(row(cName), right: true, full: true)
+            _ = state("ещё раз → «Прочитано»", { s in s.topic(self.cName).map { s.umark[$0] == nil } == true })
+        }
+    }
+
+    func testCL2_ArchiveRowAndBack() {
+        openList()
+        // длинный свайп влево — «В архив»
+        swipe(row(bName), right: false, full: true)
+        _ = state("«\(bName)» в архиве", { s in s.topic(self.bName).map { s.arch[$0] as? Bool == true } == true })
+        let arch = wait(any("l2.chats.archive"), "строка «Архив» сверху", timeout: 10)
+        XCTAssertTrue(arch.label.contains(bName), "в строке «Архив» нет имени: \(arch.label)")
+        screenshot("chatlist-archive-row")
+        arch.tap()
+        let r = wait(row(bName), "«\(bName)» в архиве", timeout: 10)
+        screenshot("chatlist-archive")
+        swipe(r, right: false)
+        tapSwipe(r, "Вернуть", index: 2, count: 3, right: false)
+        _ = state("«\(bName)» возвращён из архива", { s in s.topic(self.bName).map { s.arch[$0] == nil } == true })
+        sleep(2)
+        if app.navigationBars.buttons.firstMatch.exists, !row(cName).exists { app.navigationBars.buttons.firstMatch.tap() }
+        wait(row(bName), "«\(bName)» снова в списке", timeout: 10)
+    }
+
+    func testCL3_MenuPinOrderDeleteSheet() {
+        openList()
+        // меню по долгому нажатию
+        row(bName).press(forDuration: 1.2)
+        wait(app.buttons["Закрепить"].firstMatch, "меню: «Закрепить»", timeout: 5)
+        XCTAssertTrue(app.buttons["Убрать звук"].exists || app.buttons["Включить звук"].exists, "меню: нет «Убрать звук»")
+        XCTAssertTrue(app.buttons["В архив"].exists && app.buttons["Удалить чат"].exists, "меню: нет «В архив» / «Удалить чат»")
+        screenshot("chatlist-menu")
+        app.buttons["Закрепить"].firstMatch.tap(); sleep(1)
+        // закрепить и второй (C), если ещё не закреплён
+        let s0 = state("«\(bName)» закреплён", { s in s.topic(self.bName).map { s.tpin.contains($0) } ?? false })
+        if let s0 = s0, let c = s0.topic(cName), !s0.tpin.contains(c) {
+            row(cName).press(forDuration: 1.2)
+            wait(app.buttons["Закрепить"].firstMatch, "меню C", timeout: 5).tap(); sleep(1)
+        }
+        guard let s1 = state("закреплены B и C", { $0.tpin.count >= 2 }), s1.tpin.count >= 2 else { return }
+        let firstName = s1.subs[s1.tpin[0]]?.name ?? ""
+        let secondName = s1.subs[s1.tpin[1]]?.name ?? ""
+        // «Изменить порядок» → второй наверх
+        row(secondName).press(forDuration: 1.2)
+        wait(app.buttons["Изменить порядок"].firstMatch, "меню: «Изменить порядок»", timeout: 5).tap()
+        wait(any("l2.chats.pinSortDone"), "«Готово»", timeout: 5)
+        screenshot("chatlist-pin-sort")
+        let src = row(secondName), dst = row(firstName)
+        let handle = src.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Reorder' OR label CONTAINS[c] 'Переместить' OR label CONTAINS[c] 'Изменить порядок'")).firstMatch
+        let from = handle.exists ? handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) : src.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        from.press(forDuration: 0.6, thenDragTo: dst.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.2)))
+        sleep(1)
+        any("l2.chats.pinSortDone").tap()
+        _ = state("порядок: «\(secondName)» первым", { s in s.tpin.first.flatMap { s.subs[$0]?.name } == secondName })
+        // «Удалить» — окно с «Удалить у меня» / «Удалить у обоих», отмена
+        row(bName).press(forDuration: 1.2)
+        wait(app.buttons["Удалить чат"].firstMatch, "меню: «Удалить чат»", timeout: 5).tap()
+        wait(app.buttons["Удалить у меня"].firstMatch, "«Удалить у меня»", timeout: 5)
+        XCTAssertTrue(app.buttons["Удалить у обоих"].exists, "нет «Удалить у обоих»")
+        screenshot("chatlist-delete-sheet")
+        pickSheet("Отмена")
+        // вернуть: открепить оба
+        for n in [bName, cName] {
+            row(n).press(forDuration: 1.2)
+            if app.buttons["Открепить"].firstMatch.waitForExistence(timeout: 4) { app.buttons["Открепить"].firstMatch.tap() } else { app.tap() }
+            sleep(1)
+        }
+        _ = state("закреплённых нет", { $0.tpin.isEmpty })
+    }
+}
