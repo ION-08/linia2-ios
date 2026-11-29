@@ -577,17 +577,28 @@ final class TinodiosUITests: XCTestCase {
     }
 
     func test24_AttachmentMenuRussian() {
+        // L2_ATTACH_SHEET (1022): «+» — шторка вложений как в Telegram: «Закрыть», «Недавние», камера, вкладки «Галерея · Файл».
         openPeerChat()
         let attach = app.buttons["l2.chat.attach"].firstMatch
         wait(attach, "кнопка вложения").tap()
-        sleep(1)
-        for t in ["Фото или видео", "Файл", "Отмена"] {
-            XCTAssertTrue(app.buttons[t].firstMatch.waitForExistence(timeout: 5), "в меню вложений нет «\(t)»")
+        for t in ["Разрешить полный доступ", "Allow Full Access", "Разрешить доступ ко всем фото", "Allow Access to All Photos"] {
+            let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[t].firstMatch
+            if b.waitForExistence(timeout: 1) { b.tap(); break }
         }
-        XCTAssertTrue(labelContains("Вложение").exists, "нет заголовка «Вложение»")
-        XCTAssertFalse(app.buttons["Image / Video"].exists || app.buttons["Cancel"].exists, "в меню вложений английский текст")
-        screenshot("attach-menu")
-        app.buttons["Отмена"].firstMatch.tap()
+        let sheet = app.descendants(matching: .any)["l2.attach.sheet"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8), "шторка вложений не открылась")
+        XCTAssertTrue(app.buttons["l2.attach.close"].firstMatch.waitForExistence(timeout: 5), "нет кнопки «Закрыть»")
+        XCTAssertEqual(app.buttons["l2.attach.close"].firstMatch.label, "Закрыть")
+        XCTAssertTrue(app.descendants(matching: .any)["l2.attach.camera"].firstMatch.waitForExistence(timeout: 5), "нет ячейки камеры")
+        for (id, t) in [("l2.attach.tab.gallery", "Галерея"), ("l2.attach.tab.file", "Файл")] {
+            let b = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(b.waitForExistence(timeout: 5), "во вкладках шторки нет «\(t)»")
+            XCTAssertEqual(b.label, t)
+        }
+        XCTAssertFalse(app.buttons["Image / Video"].exists || app.buttons["Cancel"].exists, "в шторке вложений английский текст")
+        screenshot("attach-sheet")
+        app.buttons["l2.attach.close"].firstMatch.tap()
+        XCTAssertTrue(app.textViews["l2.chat.input"].firstMatch.waitForExistence(timeout: 8), "после «Закрыть» нет поля ввода чата")
     }
 
     func test25_KeyboardDoesNotCoverInput() {

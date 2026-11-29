@@ -148,6 +148,12 @@ class SendMessageBar: UIView {
     @IBAction func attach(_ sender: UIButton) {
         inputField.resignFirstResponder()
 
+        // L2_ATTACH_SHEET: шторка вложений как в Telegram (Linia2AttachSheet.swift); features.attachSheet=false — старое меню.
+        if Linia2Attach.enabled, let chat = delegate as? MessageViewController {
+            chat.linia2OpenAttachSheet()
+            return
+        }
+
         let alert = UIAlertController(title: Linia2Texts.t("Attachment"), message: nil, preferredStyle: .actionSheet)
         alert.addAction(UIAlertAction(title: Linia2Texts.t("Image / Video"), style: .default, handler: { _ in
             self.delegate?.sendMessageBar(attachment: false)

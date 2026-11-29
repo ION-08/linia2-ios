@@ -168,6 +168,19 @@ jobs:
           done
           xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences KeyboardAutocorrection -bool false || true
           xcrun simctl spawn "$UDID" defaults write com.apple.keyboard.preferences KeyboardPrediction -bool false || true
+          # Шторка вложений (L2_ATTACH_SHEET): в галерее симулятора — минимум 2 фото; доступ к фото выдан заранее.
+          python3 - "$RUNNER_TEMP" <<'PYEOF' || true
+          import struct, sys, zlib, os
+          def png(path, rgb, w=640, h=480):
+              raw = b"".join(b"\x00" + bytes(rgb) * w for _ in range(h))
+              def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+              open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          d = sys.argv[1]
+          png(os.path.join(d, "l2-media-a.png"), (43, 224, 127))
+          png(os.path.join(d, "l2-media-b.png"), (131, 115, 211))
+          PYEOF
+          xcrun simctl addmedia "$UDID" "$RUNNER_TEMP/l2-media-a.png" "$RUNNER_TEMP/l2-media-b.png" || echo "::warning::simctl addmedia не сработал"
+          xcrun simctl privacy "$UDID" grant photos info.codix.liniya2 || true
 
       - name: Юнит-тесты
         id: unit

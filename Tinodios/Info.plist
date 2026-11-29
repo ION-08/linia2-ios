@@ -37,17 +37,19 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Камера нужна, чтобы сделать фото профиля или отправить снимок собеседнику</string>
+	<string>Камера нужна, чтобы сделать фото профиля, отправить снимок или видео собеседнику и для видеозвонков</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID используется для разблокировки «Линия 2.0»</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Микрофон нужен для звонков и голосовых сообщений</string>
+	<string>Микрофон нужен для звонков, голосовых сообщений и звука в снятых видео</string>
 	<key>NSContactsUsageDescription</key>
 	<string>«Линия 2.0» использует контакты только для поиска знакомых в приложении</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Фото и картинки из «Линия 2.0» можно сохранять в медиатеку</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Доступ к фото нужен, чтобы отправлять их собеседникам</string>
+	<string>Доступ к фото и видео нужен, чтобы отправлять их собеседникам</string>
+	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
+	<true/>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

@@ -17,6 +17,7 @@
 		4C32B0A1C0DE0000000000A2 /* Linia2ChatChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE0000000000A1 /* Linia2ChatChrome.swift */; };
 		4C32B0A1C0DE000000000002 /* Linia2Receipts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C32B0A1C0DE000000000001 /* Linia2Receipts.swift */; };
 		4C3AA21C0DE0000000000002 /* Linia2Parity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C3AA21C0DE0000000000001 /* Linia2Parity.swift */; };
+		4C3AA21D0DE0000000000002 /* Linia2AttachSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C3AA21D0DE0000000000001 /* Linia2AttachSheet.swift */; };
 		EDB2F1EC322D34BD01752732 /* Linia2Profile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E5EAA9FA34DEB11D1DCE033 /* Linia2Profile.swift */; };
 		BD60AA60B4D2F87231FCA9B9 /* Linia2RemoteConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 611EA405798AAFF7FE7DAB64 /* Linia2RemoteConfig.swift */; };
 		1623F627D85E691BAFF390B0 /* Linia2NewChat.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73A78F57258C0BC93DBFD1D6 /* Linia2NewChat.swift */; };
@@ -230,6 +231,7 @@
 		4C32B0A1C0DE0000000000A1 /* Linia2ChatChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2ChatChrome.swift; sourceTree = "<group>"; };
 		4C32B0A1C0DE000000000001 /* Linia2Receipts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Receipts.swift; sourceTree = "<group>"; };
 		4C3AA21C0DE0000000000001 /* Linia2Parity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Parity.swift; sourceTree = "<group>"; };
+		4C3AA21D0DE0000000000001 /* Linia2AttachSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2AttachSheet.swift; sourceTree = "<group>"; };
 		5E5EAA9FA34DEB11D1DCE033 /* Linia2Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2Profile.swift; sourceTree = "<group>"; };
 		611EA405798AAFF7FE7DAB64 /* Linia2RemoteConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2RemoteConfig.swift; sourceTree = "<group>"; };
 		73A78F57258C0BC93DBFD1D6 /* Linia2NewChat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Linia2NewChat.swift; sourceTree = "<group>"; };
@@ -509,6 +511,7 @@
 				4C32B0A1C0DE0000000000A1 /* Linia2ChatChrome.swift */,
 				4C32B0A1C0DE000000000001 /* Linia2Receipts.swift */,
 				4C3AA21C0DE0000000000001 /* Linia2Parity.swift */,
+				4C3AA21D0DE0000000000001 /* Linia2AttachSheet.swift */,
 				5E5EAA9FA34DEB11D1DCE033 /* Linia2Profile.swift */,
 				611EA405798AAFF7FE7DAB64 /* Linia2RemoteConfig.swift */,
 				73A78F57258C0BC93DBFD1D6 /* Linia2NewChat.swift */,
@@ -1120,6 +1123,7 @@
 				4C32B0A1C0DE0000000000A2 /* Linia2ChatChrome.swift in Sources */,
 				4C32B0A1C0DE000000000002 /* Linia2Receipts.swift in Sources */,
 				4C3AA21C0DE0000000000002 /* Linia2Parity.swift in Sources */,
+				4C3AA21D0DE0000000000002 /* Linia2AttachSheet.swift in Sources */,
 				EDB2F1EC322D34BD01752732 /* Linia2Profile.swift in Sources */,
 				BD60AA60B4D2F87231FCA9B9 /* Linia2RemoteConfig.swift in Sources */,
 				1623F627D85E691BAFF390B0 /* Linia2NewChat.swift in Sources */,

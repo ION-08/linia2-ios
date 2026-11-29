@@ -285,9 +285,12 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         openPeerChat()
         let caption = "Фото \(Self.stamp)"
         wait(app.buttons["l2.chat.attach"].firstMatch, "кнопка вложения").tap()
-        wait(app.buttons["Фото или видео"].firstMatch, "«Фото или видео»").tap()
-        wait(app.buttons["Сделать фото"].firstMatch, "«Сделать фото»").tap()
+        allowPhotoAccess()
+        // L2_ATTACH_SHEET (1022): камера — первая ячейка шторки; после снимка «Переснять» / «Назад» / «Отправить».
+        wait(any("l2.attach.camera"), "ячейка камеры в шторке", timeout: 10).tap()
         let send = wait(any("l2.preview.send"), "предпросмотр фото с кнопкой «Отправить»", timeout: 15)
+        XCTAssertTrue(any("l2.preview.retake").exists, "после снимка нет «Переснять»")
+        XCTAssertTrue(any("l2.preview.back").exists, "после снимка нет «Назад»")
         screenshot("camera-preview")
         let cap = any("l2.preview.caption")
         let typed = cap.exists
@@ -311,6 +314,69 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         }
         screenshot("camera-sent")
         XCTAssertTrue(found, "фото с камеры не пришло собеседнику")
+    }
+
+    /// Системный запрос доступа к фото (если CI не выдал доступ заранее через simctl privacy).
+    private func allowPhotoAccess() {
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for t in ["Разрешить полный доступ", "Allow Full Access", "Разрешить доступ ко всем фото", "Allow Access to All Photos"] {
+            let b = sb.buttons[t].firstMatch
+            if b.waitForExistence(timeout: 1) { b.tap(); return }
+        }
+    }
+
+    // MARK: - Шторка вложений (L2_ATTACH_SHEET, 1022 — как в Telegram)
+
+    /// «+» → шторка → два фото из галереи кружками (номера 1 и 2) → предпросмотр («Назад») → подпись →
+    /// «Отправить (2)» → у собеседника два новых сообщения с изображениями, подпись — у первого.
+    func testA1_AttachSheetTwoPhotos() throws {
+        let (b, topic) = try peer()
+        openPeerChat()
+        b.fetchLatest(topic)
+        let before = b.datas.compactMap { ($0["seq"] as? NSNumber)?.intValue }.max() ?? 0
+        let caption = "Альбом \(Self.stamp)"
+        wait(app.buttons["l2.chat.attach"].firstMatch, "кнопка вложения").tap()
+        allowPhotoAccess()
+        wait(any("l2.attach.sheet"), "шторка вложений", timeout: 10)
+        let c0 = wait(any("l2.attach.check.0"), "кружок первого фото (в галерее симулятора нет фото?)", timeout: 15)
+        let c1 = wait(any("l2.attach.check.1"), "кружок второго фото")
+        screenshot("attach-sheet-grid")
+        c0.tap()
+        c1.tap()
+        XCTAssertEqual(c0.value as? String, "1", "у первого фото нет отметки «1»")
+        XCTAssertEqual(c1.value as? String, "2", "у второго фото нет отметки «2»")
+        let send = wait(app.buttons["l2.attach.send"].firstMatch, "кнопка «Отправить (N)»")
+        XCTAssertEqual(send.label, "Отправить (2)")
+        screenshot("attach-two-selected")
+        // Предпросмотр на весь экран: «Назад» и «Отправить», отметка «1».
+        wait(any("l2.attach.thumb.0"), "миниатюра первого фото").tap()
+        let pBack = wait(any("l2.preview.back"), "«Назад» в предпросмотре", timeout: 8)
+        XCTAssertTrue(any("l2.preview.send").exists, "в предпросмотре нет «Отправить»")
+        XCTAssertEqual(any("l2.preview.check").value as? String, "1")
+        screenshot("attach-preview")
+        pBack.tap()
+        let cap = wait(any("l2.attach.caption"), "поле подписи", timeout: 8)
+        cap.tap()
+        cap.typeText(caption)
+        screenshot("attach-caption")
+        app.buttons["l2.attach.send"].firstMatch.tap()
+        wait(app.textViews["l2.chat.input"].firstMatch, "возврат в чат после отправки", timeout: 40)
+        var images: [[String: Any]] = []
+        let end = Date().addingTimeInterval(60)
+        while Date() < end {
+            b.fetchLatest(topic)
+            images = b.datas.filter { d in
+                guard ((d["seq"] as? NSNumber)?.intValue ?? 0) > before,
+                      let c = d["content"] as? [String: Any], let ents = c["ent"] as? [[String: Any]] else { return false }
+                return ents.contains { ($0["tp"] as? String) == "IM" }
+            }
+            if images.count >= 2 { break }
+            sleep(3)
+        }
+        screenshot("attach-sent")
+        XCTAssertGreaterThanOrEqual(images.count, 2, "собеседник получил \(images.count) из 2 фото")
+        let withCaption = images.contains { (($0["content"] as? [String: Any])?["txt"] as? String ?? "").contains(caption) }
+        XCTAssertTrue(withCaption, "подпись не дошла до собеседника")
     }
 
     // MARK: - Вставка из буфера и меню фото (L2_UI1129 / L2_MEDIAMENU, 1021 — как в вебе)
