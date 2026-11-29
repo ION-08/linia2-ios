@@ -174,7 +174,10 @@ class ChatListInteractor: ChatListBusinessLogic, ChatListDataStore {
         }
     }
     private func getTopics(archived: Bool) -> [DefaultComTopic]? {
-        return Utils.fetchTopics(archived: archived)
+        // LINIA2: архив — и по копии в me.private «linia2-arch» (Linia2ChatListActions)
+        return Cache.tinode.getFilteredTopics(filter: {(topic: TopicProto) in
+            return topic.topicType.matches(TopicType.user) && Linia2ChatList.isArchived(topic) == archived && topic.isJoiner && Linia2Horizon.isVisible(topic)
+        })?.map { $0 as! DefaultComTopic }
     }
     func loadAndPresentTopics() {
         // LINIA2: вызывается из потока сети (pres/sub от me) и с главного (viewDidAppear) одновременно —

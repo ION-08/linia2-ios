@@ -14,6 +14,8 @@ import XCTest
 final class L2MeState {
     struct Sub { var priv: [String: Any]; var want: String; var read: Int; var seq: Int; var name: String }
     var tpin: [String] = []
+    /// me.private: «linia2-arch» / «linia2-mute» / «linia2-unread» {топик: значение}
+    var arch: [String: Any] = [:], mute: [String: Any] = [:], umark: [String: Any] = [:]
     var subs: [String: Sub] = [:]
     func byName(_ n: String) -> Sub? { subs.values.first { $0.name == n } }
     func topic(_ n: String) -> String? { subs.first { $0.value.name == n }?.key }
@@ -43,7 +45,12 @@ final class L2MeState {
             while Date() < end {
                 guard let m = recv(5) else { continue }
                 if let meta = m["meta"] as? [String: Any] {
-                    if let d = meta["desc"] as? [String: Any], let p = d["private"] as? [String: Any] { st.tpin = p["tpin"] as? [String] ?? [] }
+                    if let d = meta["desc"] as? [String: Any], let p = d["private"] as? [String: Any] {
+                        st.tpin = p["tpin"] as? [String] ?? []
+                        st.arch = p["linia2-arch"] as? [String: Any] ?? [:]
+                        st.mute = p["linia2-mute"] as? [String: Any] ?? [:]
+                        st.umark = p["linia2-unread"] as? [String: Any] ?? [:]
+                    }
                     for s in meta["sub"] as? [[String: Any]] ?? [] {
                         guard let t = s["topic"] as? String else { continue }
                         let acs = s["acs"] as? [String: Any]
@@ -136,9 +143,9 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         tapSwipe(row(bName), "Убрать звук", index: 0, count: 3, right: false)
         pickSheet("На 1 час")
         let t0 = Int64(Date().timeIntervalSince1970 * 1000)
-        if let s = state("«\(bName)» без звука на 1 час", { $0.byName(bName).map { !$0.want.contains("P") && $0.priv["linia2-mute-until"] != nil } ?? false }),
-           let sub = s.byName(bName) {
-            let until = (sub.priv["linia2-mute-until"] as? NSNumber)?.int64Value ?? 0
+        if let s = state("«\(bName)» без звука на 1 час", { s in s.byName(self.bName).map { !$0.want.contains("P") } == true && s.topic(self.bName).map { s.mute[$0] != nil } == true }),
+           let tb = s.topic(bName) {
+            let until = (s.mute[tb] as? NSNumber)?.int64Value ?? 0
             XCTAssertLessThan(abs(until - (t0 + 3_600_000)), 120_000, "linia2-mute-until не ≈ сейчас + 1 ч: \(until)")
         }
         sleep(1)
@@ -146,7 +153,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         // включить звук — свайп влево, «Включить звук»
         swipe(row(bName), right: false)
         tapSwipe(row(bName), "Включить звук", index: 0, count: 3, right: false)
-        _ = state("«\(bName)» со звуком, срок убран", { $0.byName(bName).map { $0.want.contains("P") && $0.priv["linia2-mute-until"] == nil } ?? false })
+        _ = state("«\(bName)» со звуком, срок убран", { s in s.byName(self.bName).map { $0.want.contains("P") } == true && s.topic(self.bName).map { s.mute[$0] == nil } == true })
 
         // свайп вправо — «Прочитано»/«Непрочитано», «Закрепить»
         swipe(row(cName), right: true)
@@ -158,14 +165,15 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         XCTAssertTrue(cells.element(boundBy: 0).label.contains(cName) || cells.element(boundBy: 0).identifier.contains(cName), "закреплённый «\(cName)» не первый в списке")
         // длинный свайп вправо — «Прочитано»/«Непрочитано» (крайняя)
         let before = L2MeState.fetch(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"))?.byName(cName)
-        let wasUnread = (before.map { $0.read < $0.seq } ?? false) || (before?.priv["linia2-unread"] as? Bool ?? false)
+        let st0 = L2MeState.fetch(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"))
+        let wasUnread = (before.map { $0.read < $0.seq } ?? false) || (st0?.topic(cName).map { st0?.umark[$0] as? Bool == true } ?? false)
         swipe(row(cName), right: true, full: true)
         if wasUnread {
-            _ = state("длинный свайп вправо → «Прочитано»", { $0.byName(self.cName).map { $0.read >= $0.seq && $0.priv["linia2-unread"] == nil } ?? false })
+            _ = state("длинный свайп вправо → «Прочитано»", { s in s.byName(self.cName).map { $0.read >= $0.seq } == true && s.topic(self.cName).map { s.umark[$0] == nil } == true })
         } else {
-            _ = state("длинный свайп вправо → «Непрочитано»", { $0.byName(self.cName)?.priv["linia2-unread"] as? Bool == true })
+            _ = state("длинный свайп вправо → «Непрочитано»", { s in s.topic(self.cName).map { s.umark[$0] as? Bool == true } == true })
             swipe(row(cName), right: true, full: true)
-            _ = state("ещё раз → «Прочитано»", { $0.byName(self.cName).map { $0.priv["linia2-unread"] == nil } ?? false })
+            _ = state("ещё раз → «Прочитано»", { s in s.topic(self.cName).map { s.umark[$0] == nil } == true })
         }
     }
 
@@ -173,7 +181,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         openList()
         // длинный свайп влево — «В архив»
         swipe(row(bName), right: false, full: true)
-        _ = state("«\(bName)» в архиве", { $0.byName(self.bName)?.priv["arch"] as? Bool == true })
+        _ = state("«\(bName)» в архиве", { s in s.topic(self.bName).map { s.arch[$0] as? Bool == true } == true })
         let arch = wait(any("l2.chats.archive"), "строка «Архив» сверху", timeout: 10)
         XCTAssertTrue(arch.label.contains(bName), "в строке «Архив» нет имени: \(arch.label)")
         screenshot("chatlist-archive-row")
@@ -182,7 +190,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         screenshot("chatlist-archive")
         swipe(r, right: false)
         tapSwipe(r, "Вернуть", index: 2, count: 3, right: false)
-        _ = state("«\(bName)» возвращён из архива", { $0.byName(self.bName).map { $0.priv["arch"] == nil || $0.priv["arch"] as? Bool == false } ?? false })
+        _ = state("«\(bName)» возвращён из архива", { s in s.topic(self.bName).map { s.arch[$0] == nil } == true })
         sleep(2)
         if app.navigationBars.buttons.firstMatch.exists, !row(cName).exists { app.navigationBars.buttons.firstMatch.tap() }
         wait(row(bName), "«\(bName)» снова в списке", timeout: 10)
@@ -217,7 +225,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         from.press(forDuration: 0.6, thenDragTo: dst.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.2)))
         sleep(1)
         any("l2.chats.pinSortDone").tap()
-        _ = state("порядок: «\(secondName)» первым", { $0.tpin.first.flatMap { t in $0.subs[t]?.name } == secondName })
+        _ = state("порядок: «\(secondName)» первым", { s in s.tpin.first.flatMap { s.subs[$0]?.name } == secondName })
         // «Удалить» — окно с «Удалить у меня» / «Удалить у обоих», отмена
         row(bName).press(forDuration: 1.2)
         wait(app.buttons["Удалить чат"].firstMatch, "меню: «Удалить чат»", timeout: 5).tap()

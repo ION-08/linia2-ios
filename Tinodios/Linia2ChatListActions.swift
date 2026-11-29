@@ -8,10 +8,11 @@
 //  • Долгое нажатие — меню: те же действия + «Изменить порядок» закреплённых.
 //  • Данные — на сервере (одинаково на всех устройствах и в вебе):
 //      закреплённые — me.private.tpin (штатно Tinode; порядок = порядок в массиве, первый — сверху);
-//      архив — private.arch подписки (штатно Tinode);
-//      «Убрать звук» — want без P (сервер не шлёт push) + private «linia2-mute-until» (мс; нет ключа — навсегда);
+//      архив — private.arch подписки (штатно Tinode) + копия me.private «linia2-arch» {топик: true}
+//        (private подписок p2p наш сервер в списке me не отдаёт — см. отчёт; me.private отдаёт всегда);
+//      «Убрать звук» — want без P (сервер не шлёт push) + срок me.private «linia2-mute» {топик: мс} (нет ключа — навсегда);
 //        по истечении срока клиент сам возвращает P (при загрузке списка);
-//      «Непрочитано» — private «linia2-unread»=true (снимается при открытии чата / «Прочитано»).
+//      «Непрочитано» — me.private «linia2-unread» {топик: true} (снимается при открытии чата / «Прочитано»).
 //  • «Удалить»: «у меня» — del topic hard; «у обоих» (личный чат) — del msg hard 1…seq + del topic;
 //    группа: владелец — «у всех», остальные — выйти.
 //  Выключатель с сервера: app-config features.chatSwipes=false (остаются стандартные «Удалить»/«В архив»).
@@ -22,7 +23,8 @@ import TinodeSDK
 import TinodiosDB
 
 enum Linia2ChatList {
-    static let muteKey = "linia2-mute-until"
+    static let archKey = "linia2-arch"
+    static let muteKey = "linia2-mute"
     static let unreadKey = "linia2-unread"
     static var enabled: Bool { Linia2Config.shared.feature("chatSwipes") }
 
@@ -40,8 +42,29 @@ enum Linia2ChatList {
     }
 
     /// Срок «без звука» (мс с 1970), 0 — нет срока.
-    static func muteUntil(_ t: DefaultComTopic) -> Int64 { max(0, number(t.priv?[muteKey])) }
-    static func isMarkedUnread(_ t: DefaultComTopic) -> Bool { t.priv?[unreadKey]?.asBool() == true }
+    /// Словарь {топик: значение} из me.private.
+    static func meMap(_ key: String) -> [String: JSONValue] {
+        guard let me = Cache.tinode.getMeTopic(), case .dict(let d)? = me.priv?[key] else { return [:] }
+        return d.filter { $0.value.asString() != Tinode.kNullValue }
+    }
+    static func muteUntil(_ t: DefaultComTopic) -> Int64 { max(0, number(meMap(muteKey)[t.name])) }
+    static func isMarkedUnread(_ t: DefaultComTopic) -> Bool { meMap(unreadKey)[t.name]?.asBool() == true }
+    static func isArchived(_ t: TopicProto) -> Bool { t.isArchived || meMap(archKey)[t.name]?.asBool() == true }
+
+    /// Изменить одну запись словаря в me.private (сервер сливает словари; null-символ — удалить).
+    static func setMeMap(_ key: String, _ name: String, _ value: JSONValue?) -> PromisedReply<ServerMessage> {
+        guard let me = Cache.tinode.getMeTopic() else { return PromisedReply(error: TinodeError.notConnected("нет связи")) }
+        var full = meMap(key)
+        if full[name] == value { return PromisedReply(value: ServerMessage()) }
+        if let v = value { full[name] = v } else { full.removeValue(forKey: name) }
+        var p = PrivateType()
+        p[key] = .dict([name: value ?? .string(Tinode.kNullValue)])
+        return me.setMeta(desc: MetaSetDesc(pub: nil, priv: p)).thenApply { _ in
+            // SDK заменяет словарь целиком присланным кусочком — вернуть полный
+            me.priv?[key] = .dict(full)
+            return nil
+        }
+    }
     static func hasUnread(_ t: DefaultComTopic) -> Bool { t.unread > 0 || isMarkedUnread(t) }
 
     static var pinned: [String] {
@@ -61,28 +84,11 @@ enum Linia2ChatList {
 
     // MARK: - Действия (сервер)
 
-    @discardableResult
-    private static func setPriv(_ t: DefaultComTopic, _ key: String, _ value: JSONValue) -> PromisedReply<ServerMessage> {
-        var p = PrivateType()
-        p[key] = value
-        return t.setMeta(desc: MetaSetDesc(pub: nil, priv: p))
-    }
-
     /// until: мс; 0 — навсегда; -1 — включить звук.
     static func setMute(_ t: DefaultComTopic, until: Int64) -> PromisedReply<ServerMessage> {
-        if until < 0 {
-            return t.updateMode(update: "+P").thenApply { _ in
-                if t.priv?[muteKey] != nil, muteUntil(t) > 0 || t.priv?[muteKey]?.asString() != Tinode.kNullValue {
-                    return setPriv(t, muteKey, .string(Tinode.kNullValue))
-                }
-                return nil
-            }
-        }
-        let first: PromisedReply<ServerMessage> = t.isMuted ? PromisedReply(value: ServerMessage()) : t.updateMode(update: "-P")
-        return first.thenApply { _ in
-            if until > 0 { return setPriv(t, muteKey, .int64(until)) }
-            if muteUntil(t) > 0 { return setPriv(t, muteKey, .string(Tinode.kNullValue)) }
-            return nil
+        let mute = until >= 0
+        return setMeMap(muteKey, t.name, until > 0 ? .int64(until) : nil).thenApply { _ in
+            t.isMuted == mute ? nil : t.updateMode(update: mute ? "-P" : "+P")
         }
     }
 
@@ -102,7 +108,7 @@ enum Linia2ChatList {
     static var openTopic: String?
 
     static func markRead(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> {
-        let clear: () -> PromisedReply<ServerMessage>? = { isMarkedUnread(t) ? setPriv(t, unreadKey, .string(Tinode.kNullValue)) : nil }
+        let clear: () -> PromisedReply<ServerMessage>? = { isMarkedUnread(t) ? setMeMap(unreadKey, t.name, nil) : nil }
         guard t.unread > 0 else { return clear() ?? PromisedReply(value: ServerMessage()) }
         return withAttached(t) {
             t.noteRead()
@@ -110,10 +116,10 @@ enum Linia2ChatList {
         }
     }
 
-    static func markUnread(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> { setPriv(t, unreadKey, .bool(true)) }
+    static func markUnread(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> { setMeMap(unreadKey, t.name, .bool(true)) }
 
     static func clearMarkIfNeeded(_ t: DefaultComTopic) {
-        if isMarkedUnread(t) { setPriv(t, unreadKey, .string(Tinode.kNullValue)) }
+        if isMarkedUnread(t) { setMeMap(unreadKey, t.name, nil) }
     }
 
     static func setPinned(_ name: String, _ pin: Bool) -> PromisedReply<ServerMessage> {
@@ -137,14 +143,18 @@ enum Linia2ChatList {
     }
 
     static func setArchived(_ t: DefaultComTopic, _ a: Bool) -> PromisedReply<ServerMessage> {
-        t.updateArchived(archived: a) ?? PromisedReply(value: ServerMessage())
+        t.updateArchived(archived: a)?.thenCatch { _ in nil }   // штатно Tinode; копия — в me.private
+        return setMeMap(archKey, t.name, a ? .bool(true) : nil)
     }
 
     static func deleteForMe(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> { t.delete(hard: true) }
 
     static func deleteForBoth(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> {
         guard (t.seq ?? 0) > 0 else { return t.delete(hard: true) }
-        return withAttached(t) { t.delMessages(hard: true) }.thenApply { _ in t.delete(hard: true) }
+        // своё желаемое право D (выданное собеседником D ставят наши клиенты при открытии чата)
+        let wantD: PromisedReply<ServerMessage> = t.accessMode?.want?.isDeleter ?? false
+            ? PromisedReply(value: ServerMessage()) : t.updateMode(update: "+D")
+        return wantD.thenApply { _ in withAttached(t) { t.delMessages(hard: true) } }.thenApply { _ in t.delete(hard: true) }
     }
 
     /// Срок «без звука» истёк — вернуть звук (вызывается при загрузке списка, не чаще раза в 20 с).
@@ -154,7 +164,8 @@ enum Linia2ChatList {
         guard enabled, Cache.tinode.isConnected, Date().timeIntervalSince(lastSweep) > 20 else { return }
         lastSweep = Date()
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        for t in topics where !sweeping.contains(t.name) {
+        let timed = meMap(muteKey)
+        for t in topics where timed[t.name] != nil && !sweeping.contains(t.name) {
             let u = muteUntil(t)
             guard u > 0, u <= now else { continue }
             sweeping.insert(t.name)
@@ -164,7 +175,7 @@ enum Linia2ChatList {
 
     /// Значок приложения: непрочитанные без архива (сервер в push считает и архивные — см. отчёт).
     static func updateAppBadge(_ topics: [DefaultComTopic]) {
-        let n = topics.reduce(0) { $0 + ($1.isArchived ? 0 : $1.unread) }
+        let n = topics.reduce(0) { $0 + (isArchived($1) ? 0 : $1.unread) }
         if UIApplication.shared.applicationIconBadgeNumber != n { UIApplication.shared.applicationIconBadgeNumber = n }
     }
 
