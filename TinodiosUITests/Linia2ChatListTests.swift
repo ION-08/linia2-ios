@@ -168,7 +168,10 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         XCTAssertTrue(title.exists, "\(tag): в строке пропало имя «\(name)»")
         if title.exists {
             let tf = title.frame
-            XCTAssertGreaterThan(tf.width, 20, "\(tag): имя «\(name)» сжалось: \(tf)")
+            let sw = app.windows.firstMatch.frame.width
+            XCTAssertGreaterThan(tf.width, 30, "\(tag): имя «\(name)» сжалось: \(tf)")
+            XCTAssertGreaterThanOrEqual(tf.minX, -1, "\(tag): имя «\(name)» уехало за левый край: \(tf)")
+            XCTAssertLessThanOrEqual(tf.maxX, sw + 1, "\(tag): имя «\(name)» уехало за правый край: \(tf)")
             if right { XCTAssertGreaterThan(tf.minX, list.last!.frame.maxX - 1, "\(tag): имя под кнопками") }
             else { XCTAssertLessThan(tf.minX, list.first!.frame.minX, "\(tag): имя под кнопками") }
         }

@@ -240,7 +240,7 @@ struct L2SwipeItem {
     init(_ pill: Linia2ChatList.Pill, _ run: @escaping () -> Void) { self.pill = pill; self.run = run }
 }
 
-/// Свой свайп строки списка чатов (как в Telegram): contentView уезжает целиком, кнопки — в открывшейся полосе.
+/// Свой свайп строки списка чатов (как в Telegram): строка (contentView) сдвигается и сжимается, кнопки — в открывшейся полосе.
 final class L2SwipeHost: NSObject, UIGestureRecognizerDelegate {
     /// leading = true — свайп вправо (кнопки слева). Пустой список — свайпа в эту сторону нет.
     var provider: (_ leading: Bool) -> [L2SwipeItem]
@@ -293,6 +293,11 @@ final class L2SwipeHost: NSObject, UIGestureRecognizerDelegate {
     private var openWidth: CGFloat {
         let n = CGFloat(items.count)
         return edgeInset + n * buttonWidth + max(0, n - 1) * Self.gap + Self.gap
+    }
+    /// Насколько можно увести строку за левый край (до начала имени, 12 pt отступ).
+    private var avatarSlide: CGFloat {
+        guard let t = (cell as? ChatListViewCell)?.title, let cv = cell?.contentView else { return 0 }
+        return max(0, t.convert(t.bounds, to: cv).minX - 12)
     }
     private var fullWidth: CGFloat { min(width - 20, max(openWidth + 50, width * 0.6)) }
 
@@ -452,10 +457,17 @@ final class L2SwipeHost: NSObject, UIGestureRecognizerDelegate {
     private func setOffset(_ o: CGFloat) {
         guard let c = cell else { return }
         offset = o
-        var f = c.contentView.frame
-        f.origin.x = o
-        c.contentView.frame = f
         let r = abs(o), h = c.bounds.height, w = c.bounds.width
+        // строка сдвигается и сжимается, а не уезжает за край: свайп вправо — аватар и имя видны (имя — с «…»);
+        // свайп влево — за край уходит только аватар, имя прижимается к левому краю, время — у кнопок
+        let slide = leading ? 0 : min(r, avatarSlide)
+        var f = c.contentView.frame
+        f.origin.x = leading ? r : -slide
+        f.size.width = w - r + slide
+        if c.contentView.frame != f {
+            c.contentView.frame = f
+            c.contentView.layoutIfNeeded()
+        }
         box.frame = leading ? CGRect(x: 0, y: 0, width: r, height: h) : CGRect(x: w - r, y: 0, width: r, height: h)
         guard !buttons.isEmpty else { return }
         let bw = buttonWidth, ow = openWidth, e = edgeInset
