@@ -36,6 +36,9 @@ final class TinodiosUITests: XCTestCase {
         app.launchArguments = ["-l2-uitest"]
         XCUIDevice.shared.orientation = .portrait
         addUIInterruptionMonitor(withDescription: "Системные запросы") { alert in
+            // Шторка вложений: доступ к фото — полный (иначе «Не разрешать» ниже запрещает его до конца прогона).
+            let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
+            if full.exists { full.tap(); return true }
             for title in ["Allow", "Разрешить", "OK", "Don’t Allow", "Don't Allow", "Не разрешать", "Allow While Using App"] {
                 if alert.buttons[title].exists { alert.buttons[title].tap(); return true }
             }
@@ -581,9 +584,10 @@ final class TinodiosUITests: XCTestCase {
         openPeerChat()
         let attach = app.buttons["l2.chat.attach"].firstMatch
         wait(attach, "кнопка вложения").tap()
-        for t in ["Разрешить полный доступ", "Allow Full Access", "Разрешить доступ ко всем фото", "Allow Access to All Photos"] {
-            let b = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons[t].firstMatch
-            if b.waitForExistence(timeout: 1) { b.tap(); break }
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        if sb.alerts.firstMatch.waitForExistence(timeout: 5) {
+            let full = sb.alerts.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
+            if full.exists { full.tap() }
         }
         let sheet = app.descendants(matching: .any)["l2.attach.sheet"].firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 8), "шторка вложений не открылась")

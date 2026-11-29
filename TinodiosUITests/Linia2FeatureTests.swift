@@ -319,10 +319,9 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     /// Системный запрос доступа к фото (если CI не выдал доступ заранее через simctl privacy).
     private func allowPhotoAccess() {
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for t in ["Разрешить полный доступ", "Allow Full Access", "Разрешить доступ ко всем фото", "Allow Access to All Photos"] {
-            let b = sb.buttons[t].firstMatch
-            if b.waitForExistence(timeout: 1) { b.tap(); return }
-        }
+        guard sb.alerts.firstMatch.waitForExistence(timeout: 5) else { return }
+        let full = sb.alerts.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
+        if full.exists { full.tap() } else { screenshot("photo-alert-unknown") }
     }
 
     // MARK: - Шторка вложений (L2_ATTACH_SHEET, 1022 — как в Telegram)

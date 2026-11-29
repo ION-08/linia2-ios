@@ -36,6 +36,8 @@ class Linia2CallTestBase: XCTestCase {
         app.launchArguments = ["-l2-uitest"]
         XCUIDevice.shared.orientation = .portrait
         addUIInterruptionMonitor(withDescription: "Системные запросы") { alert in
+            let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
+            if full.exists { full.tap(); return true }
             for t in ["Allow", "Разрешить", "OK", "Allow While Using App"] where alert.buttons[t].exists {
                 alert.buttons[t].tap(); return true
             }
