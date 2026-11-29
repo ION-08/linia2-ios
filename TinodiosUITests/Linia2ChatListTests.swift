@@ -20,7 +20,13 @@ final class L2MeState {
     func byName(_ n: String) -> Sub? { subs.values.first { $0.name == n } }
     func topic(_ n: String) -> String? { subs.first { $0.value.name == n }?.key }
 
-    static func fetch(login: String, password: String) -> L2MeState? {
+    static func fetch(login: String, password: String) -> L2MeState? { run(login: login, password: password, reset: []) }
+
+    /// Вернуть исходное состояние: чаты с этими именами — не в архиве, со звуком; закреплённых и отметок нет.
+    @discardableResult
+    static func reset(login: String, password: String, names: [String]) -> L2MeState? { run(login: login, password: password, reset: names) }
+
+    private static func run(login: String, password: String, reset: [String]) -> L2MeState? {
         let url = URL(string: "wss://v2.chat-linia.site/v0/channels?apikey=AQEAAAABAAD_rAp4DJh05a1HAwFT3A6K")!
         let task = URLSession.shared.webSocketTask(with: url)
         task.resume()
@@ -67,7 +73,38 @@ final class L2MeState {
         guard send(["hi": ["id": "1", "ver": "0.25"]]), until("1"),
               send(["login": ["id": "2", "scheme": "basic", "secret": secret]]), until("2"),
               send(["sub": ["id": "3", "topic": "me", "get": ["what": "desc sub"]]]), until("3") else { return nil }
-        Thread.sleep(forTimeInterval: 0.3)
+        // meta (desc, sub) приходят после ctrl — дочитать
+        func drain() {
+            let end = Date().addingTimeInterval(2)
+            while Date() < end, let m = recv(0.7) {
+                if let meta = m["meta"] as? [String: Any] {
+                    if let d = meta["desc"] as? [String: Any], let p = d["private"] as? [String: Any] {
+                        st.tpin = p["tpin"] as? [String] ?? []
+                        st.arch = p["linia2-arch"] as? [String: Any] ?? [:]
+                        st.mute = p["linia2-mute"] as? [String: Any] ?? [:]
+                        st.umark = p["linia2-unread"] as? [String: Any] ?? [:]
+                    }
+                    for s in meta["sub"] as? [[String: Any]] ?? [] {
+                        guard let t = s["topic"] as? String else { continue }
+                        let acs = s["acs"] as? [String: Any]
+                        st.subs[t] = Sub(priv: s["private"] as? [String: Any] ?? [:], want: acs?["want"] as? String ?? "",
+                                         read: s["read"] as? Int ?? 0, seq: s["seq"] as? Int ?? 0,
+                                         name: ((s["public"] as? [String: Any])?["fn"] as? String) ?? "")
+                    }
+                }
+            }
+        }
+        drain()
+        if !reset.isEmpty {
+            var n = 10
+            for name in reset {
+                guard let t = st.topic(name) else { continue }
+                n += 1
+                _ = send(["set": ["id": "\(n)", "topic": t, "desc": ["private": ["arch": "\u{2421}"]], "sub": ["mode": "JRWPAD"]]]); _ = until("\(n)")
+            }
+            _ = send(["set": ["id": "9", "topic": "me", "desc": ["private": ["tpin": "\u{2421}", "linia2-arch": "\u{2421}", "linia2-mute": "\u{2421}", "linia2-unread": "\u{2421}"]]]])
+            _ = until("9")
+        }
         return st
     }
 }
@@ -100,6 +137,15 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
+    /// Кнопки свайпа (картинки-пилюли без подписи) — по положению: в полосе строки, слева направо.
+    private func swipeButtons(_ cell: XCUIElement) -> [XCUIElement] {
+        let f = cell.frame
+        return app.buttons.allElementsBoundByIndex.filter {
+            let b = $0.frame
+            return b.width > 20 && b.width < f.width * 0.6 && abs(b.midY - f.midY) < f.height / 2 && b.height > f.height * 0.4
+        }.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
     /// Свайп по строке: dx > 0 — вправо. full — до конца (выполнить крайнее действие).
     private func swipe(_ cell: XCUIElement, right: Bool, full: Bool = false) {
         let y = 0.5
@@ -113,6 +159,8 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
     private func tapSwipe(_ cell: XCUIElement, _ label: String, index: Int, count: Int, right: Bool) {
         let b = swipeButton(label)
         if b.waitForExistence(timeout: 2) { b.tap(); return }
+        let list = swipeButtons(cell)
+        if list.count == count { list[index].tap(); return }
         let f = cell.frame, w: CGFloat = 76
         let x = right ? f.minX + w * (CGFloat(index) + 0.5) : f.maxX - w * CGFloat(count) + w * (CGFloat(index) + 0.5)
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: f.midY)).tap()
@@ -125,6 +173,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
     }
 
     private func openList() {
+        L2MeState.reset(login: requireEnv("L2_LOGIN"), password: requireEnv("L2_PASSWORD"), names: [bName, cName])
         ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
         tab("l2.tab.chats").tap(); sleep(2)
         wait(row(bName), "строка «\(bName)»", timeout: 30)
@@ -136,10 +185,8 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         // свайп влево — справа «Убрать звук» / «Удалить» / «В архив»
         swipe(row(bName), right: false)
         screenshot("chatlist-swipe-left")
-        let hasLabels = swipeButton("Удалить").waitForExistence(timeout: 2)
-        if hasLabels {
-            XCTAssertTrue(swipeButton("Убрать звук").exists && swipeButton("В архив").exists, "свайп влево: нет «Убрать звук» / «В архив»")
-        }
+        let n = swipeButtons(row(bName)).count
+        XCTAssertTrue(n == 3 || (swipeButton("Убрать звук").exists && swipeButton("В архив").exists), "свайп влево: не 3 кнопки (\(n))")
         tapSwipe(row(bName), "Убрать звук", index: 0, count: 3, right: false)
         pickSheet("На 1 час")
         let t0 = Int64(Date().timeIntervalSince1970 * 1000)
