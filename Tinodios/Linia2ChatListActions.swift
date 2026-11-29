@@ -151,10 +151,13 @@ enum Linia2ChatList {
 
     static func deleteForBoth(_ t: DefaultComTopic) -> PromisedReply<ServerMessage> {
         guard (t.seq ?? 0) > 0 else { return t.delete(hard: true) }
-        // своё желаемое право D (выданное собеседником D ставят наши клиенты при открытии чата)
-        let wantD: PromisedReply<ServerMessage> = t.accessMode?.want?.isDeleter ?? false
-            ? PromisedReply(value: ServerMessage()) : t.updateMode(update: "+D")
-        return wantD.thenApply { _ in withAttached(t) { t.delMessages(hard: true) } }.thenApply { _ in t.delete(hard: true) }
+        // своё желаемое право D — уже после подписки (иначе сервер молча удаляет только у себя);
+        // выданное собеседником D ставят наши клиенты при открытии чата
+        return withAttached(t) {
+            let wantD: PromisedReply<ServerMessage> = t.accessMode?.want?.isDeleter ?? false
+                ? PromisedReply(value: ServerMessage()) : t.updateMode(update: "+D")
+            return wantD.thenApply { _ in t.delMessages(hard: true) }
+        }.thenApply { _ in t.delete(hard: true) }
     }
 
     /// Срок «без звука» истёк — вернуть звук (вызывается при загрузке списка, не чаще раза в 20 с).
