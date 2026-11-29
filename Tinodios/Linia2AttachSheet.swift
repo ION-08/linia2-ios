@@ -899,7 +899,7 @@ final class L2AttachSheetController: UIViewController {
         if status == .notDetermined {
             loading.isHidden = false
             // Системное окно разрешения делает приложение неактивным — это не уход из приложения (без PIN).
-            Linia2AppLock.shared.expectSystemPrompt()
+            Linia2AppLock.shared.expectSystemPrompt(8)
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] st in
                 DispatchQueue.main.async {
                     guard let self = self else { return }

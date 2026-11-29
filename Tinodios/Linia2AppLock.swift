@@ -137,9 +137,10 @@ final class Linia2AppLock {
 
     /// Перед системным запросом разрешения (requestRecordPermission / requestAccess / requestAuthorization):
     /// окно разрешения делает приложение неактивным — это не уход из приложения.
-    func expectSystemPrompt() {
-        guard Thread.isMainThread else { DispatchQueue.main.async { self.expectSystemPrompt() }; return }
-        promptUntil = Date().addingTimeInterval(2)
+    /// seconds: окно ожидания (запрос доступа к фото на холодной медиатеке появляется не сразу — до ~8 с).
+    func expectSystemPrompt(_ seconds: TimeInterval = 2) {
+        guard Thread.isMainThread else { DispatchQueue.main.async { self.expectSystemPrompt(seconds) }; return }
+        promptUntil = Date().addingTimeInterval(seconds)
     }
 
     @objc private func willResignActive() {
