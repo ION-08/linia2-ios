@@ -898,6 +898,8 @@ final class L2AttachSheetController: UIViewController {
         status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined {
             loading.isHidden = false
+            // Системное окно разрешения делает приложение неактивным — это не уход из приложения (без PIN).
+            Linia2AppLock.shared.expectSystemPrompt()
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] st in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
@@ -1128,6 +1130,8 @@ final class L2AttachSheetController: UIViewController {
             a.addAction(UIAlertAction(title: L2T("l2.paste.back", "Назад"), style: .cancel))
             present(a, animated: true)
             return
+        case .notDetermined:
+            Linia2AppLock.shared.expectSystemPrompt()   // запрос доступа к камере — без PIN
         default:
             break
         }
@@ -1288,7 +1292,9 @@ extension L2AttachSheetController: UICollectionViewDataSource, UICollectionViewD
         case .camera: openCamera()
         case .tileSettings: openSettings()
         case .tilePicker: openSystemPicker()
-        case .tileMore: PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: self)
+        case .tileMore:
+            Linia2AppLock.shared.expectSystemPrompt()
+            PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: self)
         case .local, .asset:
             if let it = item(at: indexPath.item) { showPreview(it) }
         }
