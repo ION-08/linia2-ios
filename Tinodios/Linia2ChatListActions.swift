@@ -628,8 +628,8 @@ final class L2ArchiveRow: UIControl {
 // MARK: - LINIA2_UNREAD (владелец 30.11): новые чаты и непрочитанные без перезапуска — то же, что L2_UNREAD в вебе.
 //  • Значок приложения = сумма непрочитанных по списку без архивных (private.arch / me.private «linia2-arch») и «без звука»
 //    (нет P в want); отметка «Непрочитано» без новых — +1 (как в Telegram).
-//  • Возврат из фона: {get me sub ims} (ims = последнее известное); ответа нет 9 с, хотя канал считается открытым
-//    (сокет «умер», пока приложение спало), или me так и не подписался — переподключение (после входа — снова me с ims).
+//  • Возврат из фона и раз в минуту: ping канала (нет ответа 5 с — переподключение; после входа — снова me с ims)
+//    и {get me sub ims} (ims = последнее известное).
 //  • Разделитель «Новые сообщения» в чате — MessageViewController (linia2UnreadSepSeq).
 //  Выключатель: app-config features.unreadSync=false (значок и синхронизация — как раньше, без проверки канала).
 enum Linia2Unread {
@@ -659,7 +659,6 @@ enum Linia2Unread {
         }
     }
 
-    private static var probe = 0
     private static var idleTimer: Timer?
     /// Досинхронизация me после фона/переподключения; «мёртвый» канал — переподключение.
     /// Пока приложение активно — раз в минуту: чаты «без звука» (без P сервер не шлёт {pres msg}) тоже обновляются.
@@ -671,25 +670,14 @@ enum Linia2Unread {
                 }
             }
             let tinode = Cache.tinode
-            guard tinode.myUid != nil, tinode.isConnectionAuthenticated else { return }
-            probe += 1
-            let id = probe
-            var sent = false, answered = false
-            if let me = tinode.getMeTopic(), me.attached {
-                sent = true
-                me.getMeta(query: me.metaGetBuilder().withSub().withDesc().build()).then(
-                    onSuccess: { _ in DispatchQueue.main.async { answered = true; updateBadgeSoon() }; return nil },
-                    onFailure: { _ in DispatchQueue.main.async { answered = true }; return nil })
-            }
-            guard enabled else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
-                guard id == probe, UIApplication.shared.applicationState == .active else { return }
-                let attached = tinode.getMeTopic()?.attached ?? false
-                if (sent && !answered) || (!sent && !attached && tinode.isConnectionAuthenticated) {
-                    Linia2LaunchLog.shared.step("unread-reconnect", ["why": why, "sent": sent ? 1 : 0])
-                    _ = tinode.reconnectNow(interactively: false, reset: true)
-                }
-            }
+            guard tinode.myUid != nil else { return }
+            // Канал «открыт», а сокет умер во сне — ping транспорта (5 с) и переподключение только при отсутствии ответа;
+            // соединения нет — подключиться сразу (Tinode.linia2NetworkChanged, тот же путь, что при смене сети).
+            if enabled { DispatchQueue.global(qos: .utility).async { tinode.linia2NetworkChanged(pingTimeout: 5) } }
+            guard tinode.isConnectionAuthenticated, let me = tinode.getMeTopic(), me.attached else { return }
+            me.getMeta(query: me.metaGetBuilder().withSub().withDesc().build()).then(
+                onSuccess: { _ in updateBadgeSoon(); return nil },
+                onFailure: { _ in nil })
         }
     }
 }
