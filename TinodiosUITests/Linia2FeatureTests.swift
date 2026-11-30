@@ -106,7 +106,14 @@ final class L2PeerClient {
 
     func fetchLatest(_ topic: String) {
         datas.removeAll()
-        request("get", ["topic": topic, "what": "data", "data": ["limit": 30]])
+        let q: [String: Any] = ["topic": topic, "what": "data", "data": ["limit": 30]]
+        // Пока тест ждёт приложение (вход, PIN, открытие чата — бывает > 60 с), простаивающий WebSocket
+        // закрывается («Socket is not connected», код 57) и {get} молча не уходит: тест видел «0 из 2 фото»,
+        // хотя фото дошли до сервера (✓ в чате). Одно переподключение (вход + подписка) и повтор.
+        if request("get", q) == nil, reconnect() {
+            datas.removeAll()
+            request("get", q)
+        }
     }
 
     func noteRead(_ topic: String, seq: Int) {
@@ -333,7 +340,9 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         openPeerChat()
         // Первый тест класса после нового входа: чат иногда открывается пустым («Сообщений пока нет») и отправка
         // из него не уходит (так же падала первая попытка testP1) — ждём историю, иначе открываем чат заново.
-        let hist = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'История'")).firstMatch
+        // Признак загруженной переписки — любая ячейка ленты (сообщения «История N» к этому тесту уже
+        // уехали вверх за шапку: test25c и др. добавляют свои, — их на экране может не быть).
+        let hist = app.cells.firstMatch
         if !hist.waitForExistence(timeout: 15) {
             any("l2.chat.back").tap()
             sleep(1)
