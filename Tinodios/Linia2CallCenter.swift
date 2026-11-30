@@ -590,6 +590,8 @@ enum Linia2CallSignaling {
         Linia2Transports.shared.setCallPrefer(.lpH3)
         DispatchQueue.global(qos: .userInitiated).async { Cache.tinode.linia2ReturnToFirstRoute() }
         var finished = false
+        // Вход должен пройти заново (уже по lp-h3): «вошли» до разрыва старого сокета не считается.
+        var sawDown = false
         func finish(_ result: String) {
             guard !finished else { return }
             finished = true
@@ -603,7 +605,8 @@ enum Linia2CallSignaling {
         func check() {
             guard !finished else { return }
             let t = Cache.tinode
-            if t.isConnectionAuthenticated, t.linia2RouteStatus?.route.kind == .lpH3 {
+            if !t.isConnectionAuthenticated { sawDown = true }
+            if sawDown, t.isConnectionAuthenticated, t.linia2RouteStatus?.route.kind == .lpH3 {
                 if let tp = t.getTopic(topicName: topic) as? DefaultComTopic, !tp.attached {
                     if !Linia2CallSignaling.subscribing {
                         Linia2CallSignaling.subscribing = true
@@ -620,13 +623,13 @@ enum Linia2CallSignaling {
                     return
                 }
             }
-            if Date().timeIntervalSince(t0) > 6 {
+            if Date().timeIntervalSince(t0) > 8 {
                 finish("timeout")
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { check() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check() }
     }
 
     /// Звонок закончился: липкий опрос выключить, порядок маршрутов — как был (живое соединение не трогаем).

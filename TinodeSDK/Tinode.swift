@@ -1105,6 +1105,11 @@ public class Tinode {
             connection?.linia2SelectRoute(0)
         }
         Tinode.linia2Event?("route-return", ["route": routes.first?.id ?? ""])
+        // LINIA2 (next24): закрытие «нами» Connection не передаёт в Tinode (linia2ClientCancelReason) — без явного сброса
+        // Tinode оставался «вошедшим» и на новом транспорте не входил заново (сессия без входа, звонок не уходил).
+        if isConnectionAuthenticated || (operationsQueue.sync { connection?.isConnected ?? false }) {
+            handleDisconnect(isServerOriginated: false, code: .goingAway, reason: Tinode.linia2ClientCancelReason)
+        }
         _ = reconnectNow(interactively: true, reset: true)
     }
 
