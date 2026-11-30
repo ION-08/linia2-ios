@@ -70,6 +70,11 @@ class CallProviderDelegate: NSObject, CXProviderDelegate {
     }
 
     func reportIncomingCall(uuid: UUID, topic: String, handle: String, audioOnly: Bool, completion: ((Error?) -> Void)?) {
+        // LINIA2_AUDIO (next24): новый звонок — сначала снять «зависший» звук прошлого (иначе CallKit не присылает didActivate).
+        // (VoIP push: звонок ещё не записан в callInProgress; повторный отчёт по идущему звонку — не трогаем.)
+        if Cache.callManager.callInProgress == nil {
+            Cache.callManager.linia2PrepareAudioForNewCall(keep: uuid, reason: "incoming-push")
+        }
         self.provider.reportNewIncomingCall(with: uuid, update: update(topic: topic, name: handle, audioOnly: audioOnly)) { error in
             if let error = error {
                 Cache.log.error("Report incoming call error: %@", error.localizedDescription)
@@ -122,11 +127,18 @@ class CallProviderDelegate: NSObject, CXProviderDelegate {
         if !tinode.isConnectionAuthenticated {
             DispatchQueue.global(qos: .userInitiated).async { _ = tinode.reconnectNow(interactively: true, reset: false) }
         }
+        var sigTried = false
         func attempt() {
             guard let cur = Cache.callManager.callInProgress, cur.uuid == action.callUUID else { action.fail(); return }
             let waited = Date().timeIntervalSince(started)
             if !Cache.tinode.isConnectionAuthenticated && waited < 10 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { attempt() }
+                return
+            }
+            // LINIA2 (next24, 1.3): сотовая сеть — accept уходит уже по lp-h3 (к этой сессии сервер привяжет звонок).
+            if !sigTried && Linia2CallSignaling.needSwitch() {
+                sigTried = true
+                Linia2CallSignaling.begin(topic: cur.topic) { attempt() }
                 return
             }
             if waited > 0.1 {
@@ -162,12 +174,13 @@ class CallProviderDelegate: NSObject, CXProviderDelegate {
 
     // Звук звонка: аудиосессию активирует CallKit — передаём её WebRTC.
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        // LINIA2: сессию настраиваем здесь (CallKit активировал её сам): .playAndRecord + .voiceChat, без .defaultToSpeaker —
-        // аудиозвонок идёт в разговорный динамик (у уха), видеозвонок — в громкий. Кнопка «Динамик» меняет выход
-        // (overrideOutputAudioPort) — экран звонка повторяет свой выбор по .linia2CallAudioActivated.
+        // LINIA2: сессию настраиваем здесь (CallKit активировал её сам): .playAndRecord + .voiceChat (видео — .videoChat),
+        // без .defaultToSpeaker — аудиозвонок идёт в разговорный динамик (у уха), видеозвонок — в громкий. Кнопка «Динамик»
+        // меняет выход (overrideOutputAudioPort) — экран звонка повторяет свой выбор по .linia2CallAudioActivated.
         let audioOnly = Cache.callManager.callInProgress?.audioOnly ?? true
         do {
-            try audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+            try audioSession.setCategory(.playAndRecord, mode: CallManager.linia2Mode(audioOnly: audioOnly),
+                                         options: [.allowBluetooth, .allowBluetoothA2DP])
         } catch {
             Cache.log.error("CallProviderDelegate: setCategory failed: %@", error.localizedDescription)
         }
@@ -175,22 +188,30 @@ class CallProviderDelegate: NSObject, CXProviderDelegate {
             try? audioSession.overrideOutputAudioPort(audioOnly ? .none : .speaker)
         }
         CallManager.linia2AudioActive = true
+        CallManager.linia2AudioActivatedAt = Date()
+        // Сессию теперь ведёт CallKit (свою активацию — гудки/сторож — он и выключит).
+        CallManager.linia2SelfActivated = false
+        let route = audioSession.currentRoute.outputs.first?.portType.rawValue ?? "none"
         if CallManager.linia2WebAudio {
             // Вариант Б: звук ведёт WebKit — RTCAudioSession не трогаем; странице — «звук включён» (play, проверка микрофона).
-            Linia2CallCenter.shared.active?.diag?.add(["type": "audio", "state": "activated", "engine": "web",
-                                                       "route": audioSession.currentRoute.outputs.first?.portType.rawValue ?? "none"])
+            Linia2CallCenter.shared.active?.diag?.add(["type": "audio", "state": "activated", "engine": "web", "route": route])
             DispatchQueue.main.async { NotificationCenter.default.post(name: .linia2CallAudioActivated, object: nil) }
             return
         }
+        // LINIA2_AUDIO (next24): строго здесь — WebRTC-звук (useManualAudio = true): audioSessionDidActivate + isAudioEnabled.
         let rtc = RTCAudioSession.sharedInstance()
+        rtc.useManualAudio = true
         rtc.audioSessionDidActivate(audioSession)
         rtc.isAudioEnabled = true
-        Linia2CallCenter.shared.active?.diag?.add(["type": "audio", "state": "activated"])
+        let ev: [String: Any] = ["type": "audio", "state": "activated", "src": "callkit", "route": route,
+                                 "mode": audioSession.mode.rawValue]
+        if let d = Linia2CallCenter.shared.active?.diag { d.add(ev) } else { CallManager.linia2PendingAudioEvents.append(ev) }
         DispatchQueue.main.async { NotificationCenter.default.post(name: .linia2CallAudioActivated, object: nil) }
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         CallManager.linia2AudioActive = false
+        CallManager.linia2AudioActivatedAt = nil
         if CallManager.linia2WebAudio {
             Linia2CallCenter.shared.active?.diag?.add(["type": "audio", "state": "deactivated", "engine": "web"])
             CallManager.linia2WebAudio = false   // звонок на WKWebView закончился
@@ -200,6 +221,16 @@ class CallProviderDelegate: NSObject, CXProviderDelegate {
         rtc.audioSessionDidDeactivate(audioSession)
         rtc.isAudioEnabled = false
         Linia2CallCenter.shared.active?.diag?.add(["type": "audio", "state": "deactivated"])
+    }
+
+    /// LINIA2_AUDIO (next24): действие CallKit не выполнено вовремя (например, «Принять» ждал вход дольше лимита) —
+    /// CallKit в этом случае аудиосессию не включает; в диагностику, звук включит сторож звука.
+    func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+        let kind = action is CXAnswerCallAction ? "answer" : (action is CXStartCallAction ? "start" : String(describing: type(of: action)))
+        Cache.log.error("CallProviderDelegate: CallKit action timed out: %@", kind)
+        L2Log.event("l2_callkit_timeout", ["action": kind])
+        let ev: [String: Any] = ["type": "audio-watchdog", "reason": "callkit-timeout", "action": kind]
+        if let d = Linia2CallCenter.shared.active?.diag { d.add(ev) } else { CallManager.linia2PendingAudioEvents.append(ev) }
     }
 }
 

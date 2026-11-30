@@ -1320,6 +1320,21 @@ public class Tinode {
     //
     // |interactively| is true if user directly requested a reconnect.
     // If |reset| is true, drop connection and reconnect. Happens when cluster is reconfigured.
+    /// LINIA2 (next24): «липкий» long-polling на время звонка (см. Linia2LongPoll.linia2StickySeconds); 0 — выкл.
+    public static var linia2LpStickySeconds: TimeInterval {
+        get { Linia2LongPoll.linia2StickySeconds }
+        set { Linia2LongPoll.linia2StickySeconds = newValue }
+    }
+
+    /// LINIA2 (next24): пинг сигнализации (веб-сокет — ping/pong, long-polling — свежесть опроса) без блокировки
+    /// вызывающего потока. done — с любого потока.
+    public func linia2PingSignaling(timeout: TimeInterval, done: @escaping (Bool) -> Void) {
+        operationsQueue.async { [weak self] in
+            guard let c = self?.connection, c.isConnected else { done(false); return }
+            c.linia2Ping(timeout: timeout, done: done)
+        }
+    }
+
     /// LINIA2: сеть «сменилась» (5G, Wi-Fi Assist, Wi-Fi↔сотовая, IPv6/NAT64, VPN). Живое соединение не рвём:
     /// сокет открыт — ws ping с таймаутом; ответ есть — ничего не делаем; нет ответа — переподключение.
     /// Сокета нет / не открыт — обычная мгновенная попытка.

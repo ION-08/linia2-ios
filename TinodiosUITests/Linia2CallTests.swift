@@ -424,10 +424,47 @@ final class Linia2CallTests: Linia2CallTestBase {
         assertInCallLog(name: name, video: video, what)
     }
 
-    func test1_IOSToIOSAudio() { outgoing(to: cName, video: false, "iOS → iOS (аудио)") }
-    func test2_IOSToWebAudio() { outgoing(to: peerName, video: false, "iOS → веб (аудио)") }
+    /// LINIA2 (next24): iOS → iOS с эмуляцией сотовой сети (-l2-test-cellular): сигнализация звонка переключается
+    /// на lp-h3 до invite, во время звонка — пинг сигнализации каждые 10 с.
+    func test1_IOSToIOSAudio() {
+        app.launchArguments.append("-l2-test-cellular")
+        outgoing(to: cName, video: false, "iOS → iOS (аудио, сотовая: lp-h3)")
+    }
+    /// LINIA2 (next24): «звук не включился» (-l2-test-audio-stuck: аудиомодуль WebRTC выключен, как при didActivate,
+    /// который не пришёл) — сторож звука включает его: исходящие байты аудио растут вскоре после соединения.
+    func test2_IOSToWebAudio() {
+        app.launchArguments.append("-l2-test-audio-stuck")
+        let what = "iOS → веб (аудио, сторож звука)"
+        login()
+        openChat(with: peerName)
+        guard dial(video: false, what) else { return }
+        assertAudioSent(what, within: 15)
+        holdConnected(what)
+        toggleMicAndCamera(what)
+        hangUp(what)
+        assertInCallLog(name: peerName, video: false, what)
+    }
     func test3_IOSToWebVideo() { outgoing(to: peerName, video: true, "iOS → веб (видео)") }
-    func test4_WebToIOSAudio() { incoming(from: peerName, video: false, "веб → iOS (аудио)") }
+    /// LINIA2 (next24): данных TURN нет первые 3 с (-l2-test-turn-late) — соединение заранее ждёт TURN / добавляет позже.
+    func test4_WebToIOSAudio() {
+        app.launchArguments.append("-l2-test-turn-late")
+        incoming(from: peerName, video: false, "веб → iOS (аудио, TURN позже)")
+    }
+
+    /// Исходящие байты аудио (atx в l2.call.state) растут в течение `within` с после соединения.
+    private func assertAudioSent(_ what: String, within: TimeInterval) {
+        let end = Date().addingTimeInterval(within)
+        var first = -1, grew = false
+        while Date() < end && !grew {
+            if let v = any("l2.call.state").value as? String,
+               let tx = v.split(separator: " ").first(where: { $0.hasPrefix("atx=") }).flatMap({ Int($0.dropFirst(4)) }) {
+                if first < 0 { first = tx } else if tx > first && tx > 0 { grew = true }
+            }
+            usleep(500_000)
+        }
+        if !grew { screenshot("нет-исходящего-звука") }
+        XCTAssertTrue(grew, "\(what): за \(Int(within)) с после соединения исходящий звук не пошёл (сторож звука не сработал)")
+    }
     /// Веб → iOS (видео); трубку кладёт ВЕБ (call-scenario.mjs, звонок 4, через ~90 с): экран iOS закрывается < 2 с.
     func test5_WebToIOSVideo() {
         let what = "веб → iOS (видео, завершает веб)"

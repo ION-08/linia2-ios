@@ -131,6 +131,14 @@ enum Linia2TestHook {
     /// когда приложение не активно, принимается сразу (как «Ответить» CallKit на заблокированном экране,
     /// CallManager.displayIncomingCall), а процесс в фоне держится фоновой задачей (~30 с; на iPhone будит PushKit).
     static var bgAnswer: Bool { enabled && ProcessInfo.processInfo.environment["L2_TEST_BG_ANSWER"] == "1" }
+    /// LINIA2 (next24), только под -l2-uitest: эмуляции для звонков на симуляторе.
+    ///  -l2-test-audio-stuck — аудиомодуль WebRTC не включён к соединению (как «didActivate не пришёл»): звук включает сторож;
+    ///  -l2-test-turn-late   — данных TURN нет первые 3 с звонка (соединение ждёт TURN / добавляет его позже);
+    ///  -l2-test-cellular    — сеть считается сотовой (сигнализация звонка — через lp-h3, пинг каждые 10 с).
+    static func flag(_ name: String) -> Bool { enabled && ProcessInfo.processInfo.arguments.contains(name) }
+    static var audioStuck: Bool { flag("-l2-test-audio-stuck") }
+    static var turnLate: Bool { flag("-l2-test-turn-late") }
+    static var cellular: Bool { flag("-l2-test-cellular") }
     private static var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     private static func keepAliveInBackground() {

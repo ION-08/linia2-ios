@@ -203,6 +203,10 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     static let kPollTimeout: TimeInterval = 75
     static let kSendTimeout: TimeInterval = 20
     static let kMaxPollRetries = 3
+    /// LINIA2 (next24): во время звонка (сигнализация на lp-h3) обрыв опроса не закрывает сессию сразу — повторы с тем же
+    /// sid в течение этого числа секунд (сессия long-polling на сервере живёт ~70 с без опроса, и звонок, привязанный
+    /// к ней, не завершается сервером при смене сети / короткой потере связи). 0 — как раньше (3 повтора).
+    static var linia2StickySeconds: TimeInterval = 0
 
     let http3: Bool
     private var delegate: WebSocketConnectionDelegate?
@@ -234,6 +238,7 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     private var outbox: [Data] = []
     private var sending = false
     private var pollFails = 0
+    private var pollFailSince: Date?
     private var finished = false
     private var opened: Date?
     private var bytesIn = 0
@@ -337,6 +342,15 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
         s.dataTask(with: req) { [weak self] d, resp, err in
             guard let self = self, g == self.gen else { return }
             if let e = err as NSError? {
+                // LINIA2 (next24): звонок — держим sid до linia2StickySeconds (повтор раз в 1–2 с).
+                if self.pollFailSince == nil { self.pollFailSince = Date() }
+                let sticky = Self.linia2StickySeconds
+                if sticky > 0, let since = self.pollFailSince, Date().timeIntervalSince(since) < sticky {
+                    self.pollFails += 1
+                    Tinode.linia2Event?("lp-poll-sticky", ["t": self.name, "code": e.code, "n": self.pollFails])
+                    self.q.asyncAfter(deadline: .now() + (self.pollFails < 5 ? 1 : 2)) { self.poll(g) }
+                    return
+                }
                 // Таймаут опроса (сервер отвечает за ~50 с): LINIA2_NET (1020) — один повтор с тем же sid (QUIC-поток мог
                 // молча пропасть в сети; сессия на сервере жива — без переподключения и плашки), второй — обрыв.
                 if (e.code != NSURLErrorTimedOut || self.pollFails == 0) && self.pollFails + 1 < Self.kMaxPollRetries {
@@ -352,6 +366,7 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
             switch st {
             case 200:
                 self.pollFails = 0
+                self.pollFailSince = nil
                 self.lock.lock(); self.lastPollOKValue = Date(); self.lock.unlock()
                 if let d = d, !d.isEmpty {
                     self.bytesIn += d.count
@@ -386,7 +401,7 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     }
 
     /// Отправка строго по одной (порядок сообщений сохраняется).
-    private func pumpSend(_ g: Int) {
+    private func pumpSend(_ g: Int, retried: Int = 0) {
         guard g == gen, !sending, state == .open, !outbox.isEmpty, let s = session else { return }
         let body = outbox.removeFirst()
         guard let req = request(sid: sid, body: body) else { return }
@@ -399,6 +414,16 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
             if lossy, err != nil || !(200..<300).contains(Self.status(resp)) {
                 Tinode.linia2Event?("lp-note-drop", ["t": self.name, "code": (err as NSError?)?.code ?? Self.status(resp)])
                 self.pumpSend(g)
+                return
+            }
+            if let e = err as NSError?, Self.linia2StickySeconds > 0, retried < 3,
+               e.code == NSURLErrorNotConnectedToInternet || e.code == NSURLErrorCannotConnectToHost
+                || e.code == NSURLErrorCannotFindHost || e.code == NSURLErrorDNSLookupFailed {
+                // LINIA2 (next24): звонок — сети нет / сервер недоступен: запрос точно не ушёл (не задвоится) — повторить
+                // тем же sid, не закрывая сессию (к ней привязан звонок).
+                Tinode.linia2Event?("lp-send-retry", ["t": self.name, "code": e.code, "n": retried + 1])
+                self.outbox.insert(body, at: 0)
+                self.q.asyncAfter(deadline: .now() + 1.5) { self.pumpSend(g, retried: retried + 1) }
                 return
             }
             if let e = err as NSError? {
@@ -537,4 +562,130 @@ public final class Linia2RouteProbe: WebSocketConnectionDelegate {
         }
     }
     func onMessage(connection: Linia2Transport, data: Data) {}
+}
+
+// MARK: - LINIA2 (next24): «лестница маскировки» звонка — ступени ICE/TURN
+//
+// 1 direct — напрямую / TURN 3478 (UDP/TCP), политика all (как раньше);
+// 2 udp443 — TURN по UDP 443 (только relay; выключена, пока не включена features.turnUdp443);
+// 3 tls443 — TURN TLS 443 по TCP (turns:…:443, только relay); «Всегда маскировать» (turnTlsOnly) — сразу она;
+// 4 ru     — мост RU-TURN (сервер ставит его первым для российских IP; если он пришёл — начинаем с него).
+// Нет медиа 5 с после ответа — ICE restart со следующей ступенью; рабочая запоминается для сети (тип + /16 srflx).
+public enum Linia2IceStage: String, CaseIterable {
+    case direct, udp443, tls443, ru
+
+    /// Номер ступени (как в задаче владельца): 1…4.
+    public var number: Int {
+        switch self {
+        case .direct: return 1
+        case .udp443: return 2
+        case .tls443: return 3
+        case .ru: return 4
+        }
+    }
+    /// Только через ретранслятор (iceTransportPolicy = relay).
+    public var relayOnly: Bool { self != .direct }
+}
+
+public enum Linia2IceLadder {
+    /// Разбор URL ICE-сервера: схема, хост, порт, транспорт.
+    public static func parse(_ url: String) -> (scheme: String, host: String, port: Int?, transport: String?)? {
+        guard let colon = url.firstIndex(of: ":") else { return nil }
+        let scheme = String(url[..<colon]).lowercased()
+        var rest = String(url[url.index(after: colon)...])
+        var transport: String?
+        if let q = rest.firstIndex(of: "?") {
+            let query = rest[rest.index(after: q)...]
+            for item in query.split(separator: "&") where item.lowercased().hasPrefix("transport=") {
+                transport = String(item.dropFirst("transport=".count)).lowercased()
+            }
+            rest = String(rest[..<q])
+        }
+        var host = rest
+        var port: Int?
+        if rest.hasPrefix("[") {   // IPv6 [::1]:3478
+            if let end = rest.firstIndex(of: "]") {
+                host = String(rest[rest.index(after: rest.startIndex)..<end])
+                let after = rest[rest.index(after: end)...]
+                if after.hasPrefix(":") { port = Int(after.dropFirst()) }
+            }
+        } else if let c = rest.lastIndex(of: ":") {
+            host = String(rest[..<c])
+            port = Int(rest[rest.index(after: c)...])
+        }
+        guard !host.isEmpty else { return nil }
+        return (scheme, host.lowercased(), port, transport)
+    }
+
+    /// Ступень URL. `mainHosts` — адреса наших TURN (не мост); TURN на другом адресе — мост RU (ступень 4).
+    /// STUN (stun:) — ступень 1.
+    public static func stage(of url: String, mainHosts: Set<String>, ruHosts: Set<String> = []) -> Linia2IceStage? {
+        guard let u = parse(url) else { return nil }
+        switch u.scheme {
+        case "stun", "stuns":
+            return .direct
+        case "turns":
+            return .tls443
+        case "turn":
+            if ruHosts.contains(u.host) { return .ru }
+            if u.port == 443 && (u.transport == nil || u.transport == "udp") { return .udp443 }
+            if !mainHosts.isEmpty && !mainHosts.contains(u.host) { return .ru }
+            return .direct
+        default:
+            return nil
+        }
+    }
+
+    /// Порядок ступеней для звонка.
+    ///  - `available` — ступени, для которых есть URL;
+    ///  - `order` — порядок с сервера (features.iceStages), иначе встроенный;
+    ///  - `ruFirst` — сервер поставил мост RU первым (российский IP) — начинать с него;
+    ///  - `udp443Enabled` — ступень 2 включена (features.turnUdp443);
+    ///  - `tlsOnly` — «Всегда маскировать»: только ступень 3.
+    public static func plan(available: Set<Linia2IceStage>, order: [String]?, ruFirst: Bool,
+                            udp443Enabled: Bool, tlsOnly: Bool) -> [Linia2IceStage] {
+        if tlsOnly { return available.contains(.tls443) ? [.tls443] : [.direct] }
+        var base: [Linia2IceStage] = (order ?? []).compactMap { Linia2IceStage(rawValue: $0) }
+        if base.isEmpty {
+            base = ruFirst ? [.ru, .direct, .udp443, .tls443] : [.direct, .udp443, .tls443, .ru]
+        }
+        var seen = Set<Linia2IceStage>()
+        let out = base.filter { st in
+            guard seen.insert(st).inserted else { return false }
+            if st == .direct { return true }   // напрямую — всегда возможна
+            if st == .udp443 && !udp443Enabled { return false }
+            return available.contains(st)
+        }
+        return out.isEmpty ? [.direct] : out
+    }
+
+    /// С какой ступени начинать: запомненная для этой сети (если есть в плане), иначе первая.
+    public static func startIndex(plan: [Linia2IceStage], remembered: Linia2IceStage?) -> Int {
+        if let r = remembered, let i = plan.firstIndex(of: r) { return i }
+        return 0
+    }
+
+    /// Ключ сети без разрешений: тип интерфейса + /16 публичного IPv4 (srflx), для IPv6 — первые 32 бита.
+    public static func networkKey(interface: String, publicIP: String?) -> String {
+        guard let ip = publicIP, !ip.isEmpty else { return interface }
+        if ip.contains(":") {
+            let parts = ip.split(separator: ":", omittingEmptySubsequences: false).prefix(2).map(String.init)
+            return interface + "/" + parts.joined(separator: ":")
+        }
+        let p = ip.split(separator: ".")
+        guard p.count == 4 else { return interface }
+        return interface + "/" + String(p[0]) + "." + String(p[1])
+    }
+
+    /// URL этой ступени из списка (для relay-ступеней — только они; для direct — всё, кроме выключенной UDP 443).
+    public static func urls(_ all: [String], for stage: Linia2IceStage, mainHosts: Set<String>,
+                            ruHosts: Set<String> = [], udp443Enabled: Bool) -> [String] {
+        if stage == .direct {
+            return all.filter { u in
+                let s = self.stage(of: u, mainHosts: mainHosts, ruHosts: ruHosts)
+                return s != nil && (s != .udp443 || udp443Enabled)
+            }
+        }
+        return all.filter { self.stage(of: $0, mainHosts: mainHosts, ruHosts: ruHosts) == stage }
+    }
 }

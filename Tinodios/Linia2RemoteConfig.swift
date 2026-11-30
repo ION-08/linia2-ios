@@ -1056,6 +1056,14 @@ final class Linia2Transports {
     private var returnedAt = Date.distantPast
     private var returnBackoffUntil = Date.distantPast
 
+    /// LINIA2 (next24): на время звонка (сотовая сеть) — этот транспорт первым (lp-h3; см. Linia2CallSignaling).
+    private var callPreferValue: Linia2TransportKind?
+    var callPrefer: Linia2TransportKind? { lock.lock(); defer { lock.unlock() }; return callPreferValue }
+    func setCallPrefer(_ k: Linia2TransportKind?) {
+        lock.lock(); callPreferValue = k; lock.unlock()
+        rebuild()
+    }
+
     /// Список для Connection (под замком — читается с очереди операций Tinode).
     func routes() -> [Linia2Route] { lock.lock(); defer { lock.unlock() }; return routesValue }
     private var baseRoutes: [Linia2Route] { lock.lock(); defer { lock.unlock() }; return baseValue }
@@ -1073,6 +1081,7 @@ final class Linia2Transports {
         guard !started else { return }
         started = true
         rebuild()
+        Linia2CallLadder.start()   // LINIA2 (next24): тип сети (Wi-Fi/сотовая) — для звонков
         Tinode.linia2RoutesProvider = { Linia2Transports.shared.routes() }
         Tinode.linia2RouteUp = { r, p in Linia2Transports.shared.routeUp(r, p) }
         Tinode.linia2RouteChanged = {
@@ -1114,7 +1123,12 @@ final class Linia2Transports {
             list = Linia2TransportPlan.order(base, remembered: rememberAllowed ? last : nil, rememberedAt: at,
                                              maxAge: rememberHours * 3600)
         }
-        lock.lock(); baseValue = base; routesValue = list; lock.unlock()
+        lock.lock()
+        if let k = callPreferValue, list.contains(where: { $0.kind == k }) {
+            list = list.filter { $0.kind == k } + list.filter { $0.kind != k }
+        }
+        baseValue = base; routesValue = list
+        lock.unlock()
     }
 
     private func routeUp(_ r: Linia2Route, _ proto: String?) {
@@ -1127,7 +1141,7 @@ final class Linia2Transports {
             }
             returnedFrom = nil
         }
-        if rememberAllowed {
+        if rememberAllowed && callPrefer == nil {
             // LINIA2_NET (1020): запоминать маршрут, только когда он проработал 60 с со входом. Раньше — по первому
             // ответу сервера: из России WebSocket отвечает на {hi} и рвётся позже — после возврата на него (проверка раз
             // в 15 мин) запоминался ws, и следующий запуск снова начинал с ws (запуск 28.11: ws → 5 с → lp-h3).

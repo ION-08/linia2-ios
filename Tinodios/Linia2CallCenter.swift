@@ -68,14 +68,26 @@ final class Linia2CallCenter {
     /// Входящий показан (CallKit / алерт): RTCPeerConnection с локальными треками создаётся сразу — сбор кандидатов
     /// и выделение TURN (iceCandidatePoolSize) идут, пока пользователь не нажал «Принять». Камера — после «Принять».
     /// Только когда всё уже есть (вход выполнен, TURN в кэше) — без ожидания сети на главном потоке.
-    func prewarmIncoming(topic: String, seq: Int) {
+    func prewarmIncoming(topic: String, seq: Int, turnWaited: Bool = false) {
         guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.prewarmIncoming(topic: topic, seq: seq) }
+            DispatchQueue.main.async { self.prewarmIncoming(topic: topic, seq: seq, turnWaited: turnWaited) }
             return
         }
         guard seq > 0, !Linia2WebCallEngine.enabled, active == nil || active!.closed,
-              Cache.tinode.isConnectionAuthenticated, Cache.tinode.getServerParam(for: "iceServers") != nil,
-              Linia2Turn.shared.hasFresh else { return }
+              Cache.tinode.isConnectionAuthenticated, Cache.tinode.getServerParam(for: "iceServers") != nil else { return }
+        // LINIA2 (next24, 1.2): заранее — только с TURN. Данных нет — ждём до 2 с (не блокируя главный поток), затем
+        // ещё раз; не пришли — соединение создастся при «Принять» (и добавит TURN позже — WebRTCClient turn-late).
+        guard Linia2Turn.shared.hasFresh else {
+            guard !turnWaited else {
+                CallManager.linia2PendingAudioEvents.append(["type": "turn-missing", "where": "prewarm"])
+                return
+            }
+            Linia2Turn.shared.whenFresh(timeout: 2) { _ in
+                guard Cache.callManager.callInProgress?.seq == seq, Cache.callManager.callInProgress?.accepted != true else { return }
+                self.prewarmIncoming(topic: topic, seq: seq, turnWaited: true)
+            }
+            return
+        }
         if let p = prewarmed, p.topic == topic, p.seq == seq { return }
         dropPrewarmed()
         let c = WebRTCClient()
@@ -533,5 +545,96 @@ final class Linia2Voip {
         Linia2API.post("voip-token", ["check_call": ["topic": topic, "seq": seq]], token: token) { status, json in
             completion(status == 200 ? json?["state"] as? String : nil)
         }
+    }
+}
+
+// MARK: - LINIA2 (next24, 1.3): сигнализация звонка на сотовой сети — lp-h3
+//
+// Почему (звонок 30.11 23:37, Free, роуминг): сервер Tinode продлевает веб-сокет только по pong на свой ping
+// (ping раз в 49,5 с, срок — 55 с; обычные сообщения срок не продлевают — hdl_websock.go readLoop). Pong опоздал —
+// сессия закрыта ровно через 55 с после начала (19:37:24 → 19:38:19), а с ней сервер сразу завершил звонок
+// (topic.go unregisterSession → terminateCallInProgress: звонок привязан к сессии участника). Сессия long-polling
+// от ping/pong не зависит и живёт ~70 с без опроса (sessionstore.go lifeTime = 55+15 с), опрос с тем же sid переживает
+// смену сети. Поэтому: на сотовой сети звонок начинается по lp-h3 (до invite / до accept — к этой сессии сервер
+// привяжет звонок), на время звонка опрос «липкий» (Linia2LongPoll.linia2StickySeconds), по окончании — как было.
+// Выключить: features.callLpOnCellular=false.
+enum Linia2CallSignaling {
+    private(set) static var switched = false
+    /// Идёт плановое переключение (обрыв старого сокета — не обрыв звонка).
+    private(set) static var switching = false
+    private static var subscribing = false
+
+    static var enabled: Bool { Linia2Config.shared.feature("callLpOnCellular", default: true) }
+
+    /// Нужно ли переключить сигнализацию перед звонком (сотовая сеть, сейчас веб-сокет, lp-h3 есть в маршрутах).
+    static func needSwitch() -> Bool {
+        guard enabled, Linia2CallLadder.isCellular, Cache.tinode.isConnectionAuthenticated,
+              Linia2Transports.shared.routes().contains(where: { $0.kind == .lpH3 }) else { return false }
+        return Cache.tinode.linia2RouteStatus?.route.kind == .ws
+    }
+
+    private static func note(_ ev: [String: Any]) {
+        if let d = Linia2CallCenter.shared.active?.diag { d.add(ev) } else { CallManager.linia2PendingAudioEvents.append(ev) }
+    }
+
+    /// Перед invite (исходящий) / accept (входящий). done — на главном потоке; без переключения — сразу.
+    static func begin(topic: String, _ done: @escaping () -> Void) {
+        assert(Thread.isMainThread)
+        if enabled && Linia2CallLadder.isCellular { Tinode.linia2LpStickySeconds = 25 }
+        guard needSwitch() else { done(); return }
+        switched = true
+        switching = true
+        let t0 = Date()
+        note(["type": "signaling", "state": "switch", "to": "lp-h3", "reason": "cellular"])
+        L2Log.event("l2_call_sig_lp", ["state": "start"])
+        Linia2Transports.shared.setCallPrefer(.lpH3)
+        DispatchQueue.global(qos: .userInitiated).async { Cache.tinode.linia2ReturnToFirstRoute() }
+        var finished = false
+        func finish(_ result: String) {
+            guard !finished else { return }
+            finished = true
+            Linia2CallSignaling.switching = false
+            let st = Cache.tinode.linia2RouteStatus
+            note(["type": "signaling", "state": result, "ms": Int(Date().timeIntervalSince(t0) * 1000),
+                  "tr": st?.route.id ?? "", "proto": st?.netProtocol ?? ""])
+            L2Log.event("l2_call_sig_lp", ["state": result])
+            done()
+        }
+        func check() {
+            guard !finished else { return }
+            let t = Cache.tinode
+            if t.isConnectionAuthenticated, t.linia2RouteStatus?.route.kind == .lpH3 {
+                if let tp = t.getTopic(topicName: topic) as? DefaultComTopic, !tp.attached {
+                    if !Linia2CallSignaling.subscribing {
+                        Linia2CallSignaling.subscribing = true
+                        tp.subscribe().then(onSuccess: { _ in
+                            DispatchQueue.main.async { Linia2CallSignaling.subscribing = false; finish("ready") }
+                            return nil
+                        }, onFailure: { _ in
+                            DispatchQueue.main.async { Linia2CallSignaling.subscribing = false; if tp.attached { finish("ready") } }
+                            return nil
+                        })
+                    }
+                } else {
+                    finish("ready")
+                    return
+                }
+            }
+            if Date().timeIntervalSince(t0) > 6 {
+                finish("timeout")
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { check() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { check() }
+    }
+
+    /// Звонок закончился: липкий опрос выключить, порядок маршрутов — как был (живое соединение не трогаем).
+    static func end() {
+        Tinode.linia2LpStickySeconds = 0
+        guard switched else { return }
+        switched = false
+        Linia2Transports.shared.setCallPrefer(nil)
+        DispatchQueue.global(qos: .utility).async { Cache.tinode.linia2RefreshRoutes() }
     }
 }
