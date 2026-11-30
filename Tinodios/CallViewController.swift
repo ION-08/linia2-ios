@@ -257,7 +257,7 @@ class WebRTCClient: NSObject {
     var linia2TurnLate = false
     /// Сведения о создании соединения (для события «pc» соединения, созданного заранее).
     var linia2PcInfo: [String: Any] = [:]
-    var linia2Stage: Linia2IceStage { linia2Plan.indices.contains(linia2StageIndex) ? linia2Plan[linia2StageIndex] : .direct }
+    var linia2IceStageNow: Linia2IceStage { linia2Plan.indices.contains(linia2StageIndex) ? linia2Plan[linia2StageIndex] : .direct }
 
     private var remoteIceCandidatesCacheQueue = DispatchQueue(label: "co.tinode.webrtc.ice-candidates-queue")
     private var remoteIceCandidatesCache: [RTCIceCandidate] = []
@@ -689,14 +689,14 @@ class WebRTCClient: NSObject {
         linia2Plan = Linia2CallLadder.plan(config.iceServers)
         let remembered = Linia2CallLadder.remembered()
         linia2StageIndex = Linia2IceLadder.startIndex(plan: linia2Plan, remembered: remembered)
-        if linia2Stage != .direct || Linia2CallLadder.tlsOnly {
-            Linia2CallLadder.configure(config, stage: linia2Stage, all: linia2AllServers)
+        if linia2IceStageNow != .direct || Linia2CallLadder.tlsOnly {
+            Linia2CallLadder.configure(config, stage: linia2IceStageNow, all: linia2AllServers)
         }
         let hasTurn = config.iceServers.contains { $0.urlStrings.contains { $0.hasPrefix("turn") } }
         var stageReason = "start"
         if linia2StageIndex > 0 { stageReason = "remembered" } else if Linia2CallLadder.tlsOnly { stageReason = "tls-only" } else if linia2Plan.first == .ru { stageReason = "ru-first" }
         let planStr: String = linia2Plan.map { $0.rawValue }.joined(separator: ",")
-        var stageEv: [String: Any] = ["type": "stage", "n": linia2Stage.number, "id": linia2Stage.rawValue, "reason": stageReason]
+        var stageEv: [String: Any] = ["type": "stage", "n": linia2IceStageNow.number, "id": linia2IceStageNow.rawValue, "reason": stageReason]
         stageEv["urls"] = Linia2CallLadder.urlKinds(config.iceServers)
         stageEv["plan"] = planStr
         stageEv["net"] = Linia2CallLadder.networkKey
@@ -727,7 +727,7 @@ class WebRTCClient: NSObject {
             self.localDataChannel?.delegate = self
         }
         let policyStr = config.iceTransportPolicy == .relay ? "relay" : "all"
-        linia2PcInfo = ["iceServers": config.iceServers.count, "turn": hasTurn, "stage": linia2Stage.number, "policy": policyStr]
+        linia2PcInfo = ["iceServers": config.iceServers.count, "turn": hasTurn, "stage": linia2IceStageNow.number, "policy": policyStr]
         var pcEv: [String: Any] = ["type": "pc", "early": early]
         for (k, v) in linia2PcInfo { pcEv[k] = v }
         onDiagEvent?(pcEv)
@@ -747,12 +747,12 @@ class WebRTCClient: NSObject {
                 let cfg = pc.configuration
                 cfg.iceServers = self.linia2AllServers
                 cfg.iceTransportPolicy = .all
-                if self.linia2Stage != .direct || Linia2CallLadder.tlsOnly {
-                    Linia2CallLadder.configure(cfg, stage: self.linia2Stage, all: self.linia2AllServers)
+                if self.linia2IceStageNow != .direct || Linia2CallLadder.tlsOnly {
+                    Linia2CallLadder.configure(cfg, stage: self.linia2IceStageNow, all: self.linia2AllServers)
                 }
                 let ok2 = pc.setConfiguration(cfg)
                 self.linia2TurnLate = true
-                self.onDiagEvent?(["type": "turn-late", "applied": ok2 ? 1 : 0, "stage": self.linia2Stage.number,
+                self.onDiagEvent?(["type": "turn-late", "applied": ok2 ? 1 : 0, "stage": self.linia2IceStageNow.number,
                                    "urls": Linia2CallLadder.urlKinds(cfg.iceServers)])
             }
         }
@@ -761,7 +761,7 @@ class WebRTCClient: NSObject {
 
     /// LINIA2 (next24): ступень собеседника из его offer (ICE restart со сменой ступени) — та же у нас до ответа.
     func linia2ApplyStage(_ stage: Linia2IceStage, reason: String) {
-        guard web == nil, let pc = localPeer, stage != linia2Stage || reason == "force" else { return }
+        guard web == nil, let pc = localPeer, stage != linia2IceStageNow || reason == "force" else { return }
         if let i = linia2Plan.firstIndex(of: stage) {
             linia2StageIndex = i
         } else {
@@ -3104,7 +3104,7 @@ extension CallViewController {
         linia2MediaAt = Date()
         // LINIA2 (next24): ступень, на которой пошло медиа, — запомнить для этой сети (следующий звонок начнётся с неё).
         if !webRTCClient.isWebEngine {
-            let st = webRTCClient.linia2Stage
+            let st = webRTCClient.linia2IceStageNow
             Linia2CallLadder.remember(st)
             diag?.add(["type": "stage-ok", "n": st.number, "id": st.rawValue, "net": Linia2CallLadder.networkKey])
         }
@@ -3895,7 +3895,7 @@ extension CallViewController {
             _ = webRTCClient.linia2RestartIce(relayOnly: plan[next].relayOnly, stage: plan[next], reason: "no-media")
         } else if webRTCClient.linia2TurnLate {
             webRTCClient.linia2TurnLate = false
-            _ = webRTCClient.linia2RestartIce(relayOnly: false, stage: webRTCClient.linia2Stage, reason: "turn-late")
+            _ = webRTCClient.linia2RestartIce(relayOnly: false, stage: webRTCClient.linia2IceStageNow, reason: "turn-late")
         } else {
             // Ступени кончились — дальше обычные правила (таймаут соединения).
             webRTCClient.linia2StageSwitchedAt = .distantFuture
@@ -3908,7 +3908,7 @@ extension CallViewController {
         let plan = webRTCClient.linia2Plan
         let relays = plan.filter { $0.relayOnly }
         guard !relays.isEmpty else { return nil }
-        let cur = webRTCClient.linia2Stage
+        let cur = webRTCClient.linia2IceStageNow
         var first = cur.relayOnly ? cur : relays[0]
         if attempt == 0 { return first }
         if attempt == 1, let i = relays.firstIndex(of: first) {
