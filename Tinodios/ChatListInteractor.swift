@@ -18,6 +18,7 @@ protocol ChatListBusinessLogic: AnyObject {
     func cleanup()
     func deleteTopic(_ name: String)
     func changeArchivedStatus(forTopic name: String, archived: Bool)
+    func linia2AttachAfterLogin()
 }
 
 protocol ChatListDataStore: AnyObject {
@@ -65,7 +66,9 @@ class ChatListInteractor: ChatListBusinessLogic, ChatListDataStore {
         }
         override func onLogin(code: Int, text: String) {
             super.onLogin(code: code, text: text)
-            self.interactor?.attachToMeTopic()
+            // LINIA2_UNREAD: после переподключения (WS/LP, смена канала) — заново me с withSub (ims = последнее известное);
+            // подписка, начатая на «умершем» канале, не должна блокировать новую.
+            self.interactor?.linia2AttachAfterLogin()
         }
         override func onDisconnect(byServer: Bool, code: URLSessionWebSocketTask.CloseCode, reason: String) {
             super.onDisconnect(byServer: byServer, code: code, reason: reason)
@@ -144,6 +147,14 @@ class ChatListInteractor: ChatListBusinessLogic, ChatListDataStore {
                 }
                 return nil
             })
+    }
+    func linia2AttachAfterLogin() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.linia2AttachAfterLogin() }
+            return
+        }
+        meAttachInProgress = false
+        attachToMeTopic()
     }
     func leaveMeTopic() {
         if self.meTopic?.attached ?? false {

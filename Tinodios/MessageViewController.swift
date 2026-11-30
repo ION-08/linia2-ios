@@ -90,6 +90,8 @@ class MessageViewController: UIViewController {
         static let kSenderNameLabelHeight: CGFloat = 16
         static let kNewDateFont = UIFont.boldSystemFont(ofSize: 10)
         static let kNewDateLabelHeight: CGFloat = 24
+        // LINIA2_UNREAD: строка «Новые сообщения» над первым непрочитанным.
+        static let kL2UnreadSepHeight: CGFloat = 34
         // Vertical spacing between messages from the same user (LINIA2: 4–6 pt, как в Telegram)
         static let kVerticalCellSpacing: CGFloat = 5
         // Additional vertical spacing between messages from different users (LINIA2: итого 10–12 pt).
@@ -211,6 +213,10 @@ class MessageViewController: UIViewController {
             if topic == nil {
                 topic = tinode.newTopic(for: topicName!) as? DefaultComTopic
             }
+            // LINIA2_UNREAD: первое непрочитанное на момент открытия (до отметки «прочитано») — там разделитель.
+            let l2Read = topic?.read ?? 0, l2Seq = topic?.seq ?? 0
+            linia2UnreadSepSeq = Linia2Unread.enabled && l2Seq > l2Read ? l2Read + 1 : 0
+            linia2UnreadScrollUntil = nil
         }
     }
     var topicType: TopicType?
@@ -221,6 +227,9 @@ class MessageViewController: UIViewController {
 
     // Messages to be displayed
     var messages: [Message] = []
+    /// LINIA2_UNREAD: seq первого непрочитанного при открытии (0 — разделителя нет); до какого момента держать прокрутку к нему.
+    var linia2UnreadSepSeq = 0
+    var linia2UnreadScrollUntil: Date?
     // LINIA2: реакции — seq сообщения → эмодзи → uid; свои реакции → seq сообщения-реакции.
     var linia2Reactions: [Int: [String: [String]]] = [:]
     var linia2MyReactions: [Int: [String: Int]] = [:]
@@ -906,6 +915,8 @@ extension MessageViewController: UICollectionViewDataSource {
         cell.editedMarker.text = editedMarkerText(forMessage: message)
         cell.editedMarker.textColor = markerTextColor
         cell.newDateLabel.attributedText = newDateLabel(for: message, at: indexPath)
+        cell.newDateLabel.numberOfLines = 0
+        cell.newDateLabel.accessibilityIdentifier = linia2IsUnreadSep(at: indexPath) ? "l2.unread.separator" : nil
         cell.senderNameLabel.attributedText = senderFullName(for: message, at: indexPath)
 
         if shouldShowProgressBar(for: message) {
@@ -918,10 +929,40 @@ extension MessageViewController: UICollectionViewDataSource {
     }
 
     func newDateLabel(for message: Message, at indexPath: IndexPath) -> NSAttributedString? {
+        let out = NSMutableAttributedString()
         if isNewDateLabelVisible(at: indexPath) {
-            return NSAttributedString(string: RelativeDateFormatter.shared.dateOnly(from: message.ts), attributes: [NSAttributedString.Key.font: Constants.kNewDateFont, NSAttributedString.Key.foregroundColor: L2.textSecondary])
+            out.append(NSAttributedString(string: RelativeDateFormatter.shared.dateOnly(from: message.ts), attributes: [NSAttributedString.Key.font: Constants.kNewDateFont, NSAttributedString.Key.foregroundColor: L2.textSecondary]))
         }
-        return nil
+        if linia2IsUnreadSep(at: indexPath) {
+            if out.length > 0 { out.append(NSAttributedString(string: "\n")) }
+            let p = NSMutableParagraphStyle()
+            p.alignment = .center
+            p.paragraphSpacingBefore = out.length > 0 ? 6 : 0
+            out.append(NSAttributedString(string: "  " + L2T("l2.unread.separator", "Новые сообщения") + "  ", attributes: [
+                .font: UIFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: L2.accent,
+                .backgroundColor: L2.accent.withAlphaComponent(0.14), .paragraphStyle: p]))
+        }
+        return out.length > 0 ? out : nil
+    }
+
+    /// LINIA2_UNREAD: разделитель «Новые сообщения» — над первым загруженным сообщением с seq ≥ первого непрочитанного.
+    func linia2IsUnreadSep(at indexPath: IndexPath) -> Bool {
+        let s = linia2UnreadSepSeq
+        guard s > 0, indexPath.item < messages.count else { return false }
+        let seq = messages[indexPath.item].seqId
+        guard seq >= s, seq < 1_000_000_000 else { return false }
+        return indexPath.item == 0 || messages[indexPath.item - 1].seqId < s
+    }
+
+    /// LINIA2_UNREAD: при открытии — к разделителю (а не в самый низ), пока лента догружается (до 3 с). true — прокрутили.
+    func linia2ScrollToUnreadSep() -> Bool {
+        guard linia2UnreadSepSeq > 0, collectionView != nil else { return false }
+        if let until = linia2UnreadScrollUntil, until < Date() { return false }
+        guard let i = messages.indices.first(where: { linia2IsUnreadSep(at: IndexPath(item: $0, section: 0)) }) else { return false }
+        if linia2UnreadScrollUntil == nil { linia2UnreadScrollUntil = Date().addingTimeInterval(3) }
+        collectionView.layoutIfNeeded()
+        collectionView.scrollToItem(at: IndexPath(item: i, section: 0), at: .top, animated: false)
+        return true
     }
 
     // Get sender name
@@ -1213,8 +1254,11 @@ extension MessageViewController: MessageViewLayoutDelegate {
 
     func calcNewDateLabelHeight(at indexPath: IndexPath) -> CGFloat {
         let height: CGFloat
+        let sepH: CGFloat = linia2IsUnreadSep(at: indexPath) ? Constants.kL2UnreadSepHeight : 0
         if isNewDateLabelVisible(at: indexPath) {
-            height = Constants.kNewDateLabelHeight
+            height = Constants.kNewDateLabelHeight + sepH
+        } else if sepH > 0 {
+            height = sepH
         } else if !isPreviousMessageSameSender(at: indexPath) {
             height = Constants.kAdditionalP2PVerticalCellSpacing
         } else {

@@ -119,6 +119,8 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         self.interactor?.attachToMeTopic()
         // Reload topics after the app became active.
         self.interactor?.loadAndPresentTopics()
+        // LINIA2_UNREAD: досинхронизация после фона ({get me sub ims}); канал «умер» во сне — переподключение.
+        Linia2Unread.syncMe("foreground")
     }
     @objc
     func appGoingInactive() {
@@ -172,7 +174,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         self.linia2All = topics
         self.archivedTopics = archivedTopics
         Linia2ChatList.sweepExpiredMutes(topics + (archivedTopics ?? []))
-        Linia2ChatList.updateAppBadge(topics + (archivedTopics ?? []))
+        Linia2Unread.updateBadgeSoon()   // LINIA2_UNREAD: значок = список без архивных и «без звука»
         linia2UpdateArchiveRow()
         linia2Apply()
     }
@@ -180,7 +182,9 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     func updateChat(_ name: String) {
         assert(Thread.isMainThread)
         // LINIA2: строка должна существовать в таблице (иначе NSInternalInconsistencyException).
-        guard let position = rowIndex[name], position < topics.count else { return }
+        Linia2Unread.updateBadgeSoon()
+        // LINIA2_UNREAD: нового чата в списке ещё нет (первое сообщение от нового собеседника) — перечитать список.
+        guard let position = rowIndex[name], position < topics.count else { self.interactor?.loadAndPresentTopics(); return }
         linia2Reconfigure([name])
         self.toggleFooter(visible: self.numArchivedTopics > 0)
     }

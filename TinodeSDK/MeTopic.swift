@@ -274,6 +274,13 @@ open class MeTopic<DP: Codable & Mergeable>: Topic<DP, PrivateType, DP, PrivateT
             case .kTags:
                 // Account tags updated
                 getMeta(query: metaGetBuilder().withTags().build())
+            case .kMsg:
+                // LINIA2_UNREAD: сообщение в ещё неизвестном топике (новый собеседник написал первым, приглашение в группу,
+                // а {pres what=acs} пропущен, пока не было связи) — запросить подписку, как веб-SDK (getMeta withOneSub).
+                // Раньше событие только писалось в лог, и новый чат появлялся лишь после перезапуска.
+                if let src = pres.src, !src.isEmpty, src != Tinode.kTopicMe {
+                    getMeta(query: metaGetBuilder().withSub(userOrTopic: src, ims: nil, limit: nil).build())
+                }
             default:
                 Tinode.log.error("ME.pres - topic not found: what = %@, src = %@",
                                  String(describing: pres.what), String(describing: pres.src))

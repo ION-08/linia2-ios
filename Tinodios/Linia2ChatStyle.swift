@@ -184,7 +184,9 @@ extension ChatListViewCell {
         sel.backgroundColor = L2.surface
         selectedBackgroundView = sel
 
-        title.font = L2.font(18, .semibold)
+        // LINIA2_UNREAD: непрочитанный чат — имя жирнее и превью ярче (как в вебе L2_UNREAD).
+        let l2Unread = Linia2ChatList.hasUnread(topic)
+        title.font = L2.font(18, l2Unread ? .bold : .semibold)
         // Имя «🛡 Безопасность»: эмодзи уже в аватаре — в строке без ведущего эмодзи.
         if let t = title.text { title.text = linia2NameWithoutLeadingEmoji(t) }
         title.textColor = L2.textPrimary
@@ -201,7 +203,7 @@ extension ChatListViewCell {
         }
         if let att = subtitle.attributedText, att.length > 0 {
             let m = NSMutableAttributedString(attributedString: att)
-            m.addAttribute(.foregroundColor, value: L2.textSecondary, range: NSRange(location: 0, length: m.length))
+            m.addAttribute(.foregroundColor, value: l2Unread && !topic.isMuted ? L2.textPrimary : L2.textSecondary, range: NSRange(location: 0, length: m.length))
             subtitle.attributedText = m
         }
 
@@ -219,6 +221,8 @@ extension ChatListViewCell {
         unreadCount.layer.cornerRadius = 11
         unreadCount.clipsToBounds = true
         if !unreadCount.isHidden { unreadCountWidth.constant = 22 }
+        unreadCount.accessibilityIdentifier = "l2.chats.unread"
+        unreadCount.accessibilityValue = topic.unread > 0 ? String(topic.unread) : nil
 
         // Время последней активности справа сверху.
         var time = contentView.viewWithTag(Self.kTimeTag) as? UILabel

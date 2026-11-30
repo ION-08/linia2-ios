@@ -103,7 +103,7 @@ jobs:
         run: |
           [ -n "$CI_TOKEN" ] || { echo "::error::нет секрета CI_TOKEN"; exit 1; }
           # Пароли тестовых пользователей маскируются при любом выходе из шага (раньше — только в конце: при сбое попадали в лог).
-          trap 'for k in L2_PASSWORD L2_REG_PASSWORD L2_PEER_PASSWORD L2_C_PASSWORD; do v=$(grep "^$k=" "$GITHUB_ENV" | tail -1 | cut -d= -f2-); [ -n "$v" ] && echo "::add-mask::$v"; done' EXIT
+          trap 'for k in L2_PASSWORD L2_REG_PASSWORD L2_PEER_PASSWORD L2_C_PASSWORD L2_N_PASSWORD; do v=$(grep "^$k=" "$GITHUB_ENV" | tail -1 | cut -d= -f2-); [ -n "$v" ] && echo "::add-mask::$v"; done' EXIT
           RUN="${{ github.run_id }}${{ github.run_attempt }}"; RUN="${RUN: -9}${{ matrix.idx }}"
           curl -sf -X POST "$API/ci/setup" -H "Authorization: Bearer $CI_TOKEN" -H 'Content-Type: application/json' \
                -d "{\"run\":\"$RUN\"}" -o "$RUNNER_TEMP/ci.json"
@@ -133,6 +133,17 @@ jobs:
           d = json.load(open(sys.argv[1]))
           print(f"L2_C_LOGIN={d['login']}"); print(f"L2_C_PASSWORD={d['password']}")
           PY
+          # Четвёртый N — «новый собеседник»: без истории с A, пишет первым (TinodiosUITestsUnread).
+          NUSR="${RUN:0:8}${{ matrix.idx }}9"
+          if curl -sf -X POST "$API/ci/setup" -H "Authorization: Bearer $CI_TOKEN" -H 'Content-Type: application/json' \
+               -d "{\"run\":\"$NUSR\"}" -o "$RUNNER_TEMP/n.json"; then
+          python3 - "$RUNNER_TEMP/n.json" >> "$GITHUB_ENV" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          print(f"L2_N_LOGIN={d['login']}"); print(f"L2_N_PASSWORD={d['password']}")
+          PY
+          echo "::add-mask::$(grep '^L2_N_PASSWORD=' $GITHUB_ENV | tail -1 | cut -d= -f2-)"
+          fi
           echo "::add-mask::$(grep '^L2_C_PASSWORD=' $GITHUB_ENV | tail -1 | cut -d= -f2-)"
           echo "::add-mask::$(grep '^L2_PEER_PASSWORD=' $GITHUB_ENV | tail -1 | cut -d= -f2-)"
           echo "::add-mask::$(grep '^L2_PASSWORD=' $GITHUB_ENV | tail -1 | cut -d= -f2-)"
@@ -225,6 +236,7 @@ jobs:
           export TEST_RUNNER_L2_WEB_PEER="${L2_WEB_PEER:-0}"
           # Собеседник B управляется из теста (TinodiosUITestsFeatures: прочтение, кружок обратно).
           export TEST_RUNNER_L2_PEER_PASSWORD="$L2_PEER_PASSWORD" TEST_RUNNER_L2_IOS_UID="${L2_IOS_UID:-}"
+          export TEST_RUNNER_L2_N_LOGIN="${L2_N_LOGIN:-}" TEST_RUNNER_L2_N_PASSWORD="${L2_N_PASSWORD:-}"   # новый собеседник (TinodiosUITestsUnread)
           export TEST_RUNNER_L2_CODE="$L2_CODE" TEST_RUNNER_L2_LOGIN="$L2_LOGIN" TEST_RUNNER_L2_PASSWORD="$L2_PASSWORD" \
                  TEST_RUNNER_L2_REG_LOGIN="$L2_REG_LOGIN" TEST_RUNNER_L2_REG_PASSWORD="$L2_REG_PASSWORD" \
                  TEST_RUNNER_L2_REVIEW_LOGIN="${{ secrets.L2_REVIEW_LOGIN }}" TEST_RUNNER_L2_REVIEW_PASSWORD="${{ secrets.L2_REVIEW_PASSWORD }}"
@@ -490,6 +502,7 @@ jobs:
           [ -n "$L2_REG_LOGIN" ] && node "$RUNNER_TEMP/del.mjs" "$L2_REG_LOGIN" "$L2_REG_PASSWORD" || true
           [ -n "$L2_PEER_LOGIN" ] && node "$RUNNER_TEMP/del.mjs" "$L2_PEER_LOGIN" "$L2_PEER_PASSWORD" || true
           [ -n "$L2_C_LOGIN" ] && node "$RUNNER_TEMP/del.mjs" "$L2_C_LOGIN" "$L2_C_PASSWORD" || true
+          [ -n "$L2_N_LOGIN" ] && node "$RUNNER_TEMP/del.mjs" "$L2_N_LOGIN" "$L2_N_PASSWORD" || true
 
   # Дизайн-контроль: «фотограф» Linia2DesignShots на трёх iPhone × светлая/тёмная × обычный/крупный шрифт.
   # Запуск: Actions → UI tests → Run workflow → design = true. Итог — артефакт design-shots

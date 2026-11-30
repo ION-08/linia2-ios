@@ -177,11 +177,8 @@ enum Linia2ChatList {
         }
     }
 
-    /// Значок приложения: непрочитанные без архива (сервер в push считает и архивные — см. отчёт).
-    static func updateAppBadge(_ topics: [DefaultComTopic]) {
-        let n = topics.reduce(0) { $0 + (isArchived($1) ? 0 : $1.unread) }
-        if UIApplication.shared.applicationIconBadgeNumber != n { UIApplication.shared.applicationIconBadgeNumber = n }
-    }
+    /// Значок приложения: см. Linia2Unread.total (без архивных и «без звука»).
+    static func updateAppBadge(_ topics: [DefaultComTopic]) { Linia2Unread.updateBadgeSoon() }
 
     // MARK: - Подписи
 
@@ -625,5 +622,74 @@ final class L2ArchiveRow: UIControl {
         count.text = n > 0 ? (n > 99 ? "99+" : " \(n) ") : nil
         count.isHidden = n == 0
         accessibilityLabel = "Архив: " + (names.text ?? "") + (n > 0 ? ", непрочитанных чатов \(n)" : "")
+    }
+}
+
+// MARK: - LINIA2_UNREAD (владелец 30.11): новые чаты и непрочитанные без перезапуска — то же, что L2_UNREAD в вебе.
+//  • Значок приложения = сумма непрочитанных по списку без архивных (private.arch / me.private «linia2-arch») и «без звука»
+//    (нет P в want); отметка «Непрочитано» без новых — +1 (как в Telegram).
+//  • Возврат из фона: {get me sub ims} (ims = последнее известное); ответа нет 9 с, хотя канал считается открытым
+//    (сокет «умер», пока приложение спало), или me так и не подписался — переподключение (после входа — снова me с ims).
+//  • Разделитель «Новые сообщения» в чате — MessageViewController (linia2UnreadSepSeq).
+//  Выключатель: app-config features.unreadSync=false (значок и синхронизация — как раньше, без проверки канала).
+enum Linia2Unread {
+    static var enabled: Bool { Linia2Config.shared.feature("unreadSync") }
+
+    static func total() -> Int {
+        guard let topics = Cache.tinode.getTopics() else { return 0 }
+        let marks = Linia2ChatList.meMap(Linia2ChatList.unreadKey)
+        return topics.reduce(into: 0) { n, t in
+            guard t.topicType.matches(TopicType.user), t.isReader, t.isJoiner, !t.isMuted, !t.deleted,
+                  !Linia2ChatList.isArchived(t), Linia2Horizon.isVisible(t) else { return }
+            n += t.unread > 0 ? t.unread : (marks[t.name]?.asBool() == true ? 1 : 0)
+        }
+    }
+
+    private static var badgeScheduled = false
+    /// Пересчитать значок (не чаще раза в 0,3 с; главный поток).
+    static func updateBadgeSoon() {
+        DispatchQueue.main.async {
+            guard !badgeScheduled else { return }
+            badgeScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                badgeScheduled = false
+                let n = total()
+                if UIApplication.shared.applicationIconBadgeNumber != n { UIApplication.shared.applicationIconBadgeNumber = n }
+            }
+        }
+    }
+
+    private static var probe = 0
+    private static var idleTimer: Timer?
+    /// Досинхронизация me после фона/переподключения; «мёртвый» канал — переподключение.
+    /// Пока приложение активно — раз в минуту: чаты «без звука» (без P сервер не шлёт {pres msg}) тоже обновляются.
+    static func syncMe(_ why: String) {
+        DispatchQueue.main.async {
+            if idleTimer == nil, enabled {
+                idleTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
+                    if UIApplication.shared.applicationState == .active { syncMe("idle") }
+                }
+            }
+            let tinode = Cache.tinode
+            guard tinode.myUid != nil, tinode.isConnectionAuthenticated else { return }
+            probe += 1
+            let id = probe
+            var sent = false, answered = false
+            if let me = tinode.getMeTopic(), me.attached {
+                sent = true
+                me.getMeta(query: me.metaGetBuilder().withSub().withDesc().build()).then(
+                    onSuccess: { _ in DispatchQueue.main.async { answered = true; updateBadgeSoon() }; return nil },
+                    onFailure: { _ in DispatchQueue.main.async { answered = true }; return nil })
+            }
+            guard enabled else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) {
+                guard id == probe, UIApplication.shared.applicationState == .active else { return }
+                let attached = tinode.getMeTopic()?.attached ?? false
+                if (sent && !answered) || (!sent && !attached && tinode.isConnectionAuthenticated) {
+                    Linia2LaunchLog.shared.step("unread-reconnect", ["why": why, "sent": sent ? 1 : 0])
+                    _ = tinode.reconnectNow(interactively: false, reset: true)
+                }
+            }
+        }
     }
 }

@@ -144,7 +144,7 @@ extension MessageViewController: MessageDisplayLogic {
             self.messages = newData
             collectionView.reloadSections(IndexSet(integer: 0))
             collectionView.layoutIfNeeded()
-            if scrollToMostRecentMessage {
+            if scrollToMostRecentMessage, !linia2ScrollToUnreadSep() {   // LINIA2_UNREAD: сначала — к «Новые сообщения»
                 collectionView.scrollToBottom()
             }
         } else {
@@ -188,7 +188,7 @@ extension MessageViewController: MessageDisplayLogic {
                     self.messages = newData
                     self.collectionView.reloadItems(at: refresh.map { IndexPath(item: $0, section: 0) })
                     self.collectionView.layoutIfNeeded()
-                    if scrollToMostRecentMessage {
+                    if scrollToMostRecentMessage, !self.linia2ScrollToUnreadSep() {
                         self.collectionView.scrollToBottom()
                     }
                 }, completion: nil)

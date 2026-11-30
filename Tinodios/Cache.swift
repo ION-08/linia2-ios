@@ -111,12 +111,8 @@ class Cache {
     }
 
     public static func totalUnreadCount() -> Int {
-        guard let topics = tinode.getTopics() else {
-            return 0
-        }
-        return topics.reduce(into: 0, { result, topic in
-            result += topic.isReader && !topic.isMuted && Linia2Horizon.isVisible(topic) ? topic.unread : 0
-        })
+        // LINIA2_UNREAD: одна формула со списком и вебом — без архивных и «без звука» (Linia2Unread.total).
+        return Linia2Unread.total()
     }
 
     private func initMediaRecorder() -> MediaRecorder {

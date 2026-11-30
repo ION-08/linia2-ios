@@ -340,3 +340,85 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         }
     }
 }
+
+// MARK: - LINIA2_UNREAD (владелец 30.11): новые чаты и непрочитанные без перезапуска — то же, что web-tests/unread-check.mjs.
+//  Второй клиент (L2PeerClient, собеседник B) создаёт группу и приглашает A → группа появляется в списке без перезапуска;
+//  новый пользователь N (L2_N_LOGIN, если задан) пишет A первым → чат появляется; приложение в фоне, B пишет ещё 2 →
+//  возврат → бейдж 3; открыть группу → разделитель «Новые сообщения». Группа удаляется в конце.
+final class TinodiosUITestsUnread: Linia2CallTestBase {
+    private static let stamp = String(Int(Date().timeIntervalSince1970) % 100000)
+
+    private func row(_ name: String) -> XCUIElement { app.cells["l2.chats.row." + name].firstMatch }
+
+    private func unlockIfNeeded() {
+        if app.staticTexts["Введите PIN-код"].waitForExistence(timeout: 3) { enterPin() }
+    }
+
+    private func waitValue(_ e: XCUIElement, _ v: String, _ what: String, timeout: TimeInterval = 25) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if e.exists, (e.value as? String) == v || e.label == v { return }
+            usleep(400_000)
+        }
+        screenshot("НЕТ-" + what)
+        XCTFail("\(what): ожидалось «\(v)», сейчас «\(e.exists ? ((e.value as? String) ?? e.label) : "нет элемента")»")
+    }
+
+    func testU1_NewChatsAppearWithoutRestartAndUnreadSeparator() throws {
+        guard let pl = env["L2_PEER_LOGIN"], let pp = env["L2_PEER_PASSWORD"], !pl.isEmpty, !pp.isEmpty else {
+            throw XCTSkip("нет L2_PEER_LOGIN / L2_PEER_PASSWORD — второй клиент не управляется из теста")
+        }
+        let stamp = Self.stamp
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        tab("l2.tab.chats").tap(); sleep(2)
+        let me = L2PeerClient()
+        XCTAssertTrue(me.login(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD")), "A не вошёл вторым клиентом")
+        let a = try XCTUnwrap(me.uid, "нет uid A")
+        let b = L2PeerClient()
+        XCTAssertTrue(b.login(pl, pp), "собеседник B не вошёл")
+
+        // 1. Приглашение в группу: чат появляется сразу
+        let g = "Новая группа \(stamp)"
+        let r = b.request("sub", ["topic": "new", "set": ["desc": ["public": ["fn": g]]]])
+        let grp = try XCTUnwrap(r?["topic"] as? String, "группа не создана: \(String(describing: r))")
+        defer { b.request("del", ["topic": grp, "what": "topic", "hard": true]) }
+        b.request("set", ["topic": grp, "sub": ["user": a, "mode": "JRWPS"]])
+        b.publish(grp, content: "привет группе \(stamp)", head: [:])
+        wait(row(g), "группа «\(g)» в списке без перезапуска", timeout: 25)
+        waitValue(row(g).staticTexts["l2.chats.unread"], "1", "бейдж группы после приглашения")
+        screenshot("unread-new-group")
+
+        // 2. Новый собеседник пишет первым
+        if let nl = env["L2_N_LOGIN"], let np = env["L2_N_PASSWORD"], !nl.isEmpty, !np.isEmpty {
+            let n = L2PeerClient()
+            XCTAssertTrue(n.login(nl, np), "новый собеседник N не вошёл")
+            let nName = "Новый CI \(stamp)"
+            n.request("sub", ["topic": "me"])
+            n.request("set", ["topic": "me", "desc": ["public": ["fn": nName]]])
+            n.open(a)
+            n.publish(a, content: "первое от нового \(stamp)", head: [:])
+            wait(row(nName), "новый чат «\(nName)» без перезапуска", timeout: 25)
+            waitValue(row(nName).staticTexts["l2.chats.unread"], "1", "бейдж нового чата")
+            let first = app.tables.firstMatch.cells.element(boundBy: 0)
+            XCTAssertTrue(first.identifier.contains(nName), "новый чат не сверху: первая строка «\(first.identifier)»")
+            screenshot("unread-new-p2p")
+        }
+
+        // 3. Сообщения, пока приложение в фоне → возврат → бейдж верен
+        XCUIDevice.shared.press(.home)
+        sleep(4)
+        b.publish(grp, content: "в фоне 1 \(stamp)", head: [:])
+        b.publish(grp, content: "в фоне 2 \(stamp)", head: [:])
+        sleep(2)
+        app.activate()
+        unlockIfNeeded()
+        tab("l2.tab.chats").tap()
+        waitValue(row(g).staticTexts["l2.chats.unread"], "3", "бейдж группы после возврата из фона", timeout: 30)
+        screenshot("unread-after-background")
+
+        // 4. Открыть группу — разделитель «Новые сообщения»
+        row(g).tap()
+        wait(any("l2.unread.separator"), "разделитель «Новые сообщения»", timeout: 20)
+        screenshot("unread-separator")
+    }
+}
