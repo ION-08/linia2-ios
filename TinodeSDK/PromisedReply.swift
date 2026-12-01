@@ -64,6 +64,9 @@ private class CountDownLatch {
     }
 }
 
+/// LINIA2 (1025): метка очереди обещания (см. PromisedReply.l2Sync).
+private let l2PromiseQueueKey = DispatchSpecificKey<UnsafeMutableRawPointer>()
+
 public class PromisedReply<Value> {
     public typealias SuccessHandler = ((Value?) throws -> PromisedReply<Value>?)?
     public typealias FailureHandler = ((Error) throws -> PromisedReply<Value>?)?
@@ -89,6 +92,16 @@ public class PromisedReply<Value> {
     private var nextPromise: PromisedReply<Value>?
     private var countDownLatch: CountDownLatch?
     private var queue = DispatchQueue(label: "co.tinode.promise")
+    /// LINIA2 (1025): обработчик then/resolve выполняется внутри queue.sync — если он снова обращается к ЭТОМУ ЖЕ обещанию
+    /// (then/resolve), повторный queue.sync на свою очередь = ловушка libdispatch (SIGTRAP). Уже на очереди — сразу.
+    private func l2Sync<T>(_ block: () throws -> T) rethrows -> T {
+        let me = Unmanaged.passUnretained(self).toOpaque()
+        if DispatchQueue.getSpecific(key: l2PromiseQueueKey) == me { return try block() }
+        return try queue.sync(execute: block)
+    }
+    private func l2MarkQueue() {
+        queue.setSpecific(key: l2PromiseQueueKey, value: Unmanaged.passUnretained(self).toOpaque())
+    }
     private(set) var creationTimestamp: Date = Date()
     var isResolved: Bool {
         if case .resolved = state { return true }
@@ -104,14 +117,17 @@ public class PromisedReply<Value> {
 
     public init() {
         countDownLatch = CountDownLatch(count: 1)
+        l2MarkQueue()
     }
     public init(value: Value?) {
         state = .resolved(value)
         countDownLatch = CountDownLatch(count: 0)
+        l2MarkQueue()
     }
     public init(error: Error) {
         state = .rejected(error)
         countDownLatch = CountDownLatch(count: 0)
+        l2MarkQueue()
     }
 
     public class func allOf(promises waitFor: [PromisedReply]) -> PromisedReply<Void> {
@@ -133,7 +149,7 @@ public class PromisedReply<Value> {
             // down the semaphore
             countDownLatch?.countDown()
         }
-        try queue.sync {
+        try l2Sync {
             // critical section
             guard case .waiting = state else {
                 throw PromisedReplyError.illegalStateError("Resolve: Promise already completed.")
@@ -148,7 +164,7 @@ public class PromisedReply<Value> {
             // down the semaphore
             countDownLatch?.countDown()
         }
-        try queue.sync {
+        try l2Sync {
             // critical section
             guard case .waiting = state else {
                 // down the semaphore
@@ -161,10 +177,12 @@ public class PromisedReply<Value> {
 
     @discardableResult
     public func then(onSuccess successHandler: SuccessHandler, onFailure failureHandler: FailureHandler = nil) -> PromisedReply<Value> {
-        return queue.sync {
+        return l2Sync {
             // start critical section
             guard nextPromise == nil else {
-                fatalError("Multiple calls to then are not supported")
+                // LINIA2 (1025): было fatalError (SIGTRAP). Второй then на том же обещании — ошибка программы, но не повод
+                // ронять приложение: второй обработчик не вызывается, возвращается отклонённое обещание.
+                return PromisedReply<Value>(error: PromisedReplyError.illegalStateError("Multiple calls to then are not supported"))
             }
             self.successHandler = successHandler
             self.failureHandler = failureHandler

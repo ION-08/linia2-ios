@@ -1327,8 +1327,10 @@ public class Tinode {
                                     routes: Tinode.linia2RoutesProvider?() ?? [])
         }
         let connectedPromise = PromisedReply<ServerMessage>()
-        connectionListener!.addPromise(promise: connectedPromise)
-        try connection!.connect(withParam: bkg)
+        if connectionListener == nil { connectionListener = TinodeConnectionListener(tinode: self) }
+        connectionListener?.addPromise(promise: connectedPromise)
+        guard let conn = connection else { throw TinodeError.invalidState("No connection") }
+        try conn.connect(withParam: bkg)
         return connectedPromise
     }
 
@@ -1404,7 +1406,7 @@ public class Tinode {
     /// LINIA2: автопереподключение было отложено (фон) или соединения нет — подключиться сейчас.
     /// Вызывается при возврате в приложение и при смене сети.
     public func linia2ResumeNow(reason: String) {
-        let need: Bool = linia2OpsSync { connection == nil || !(connection!.isConnected) }
+        let need: Bool = linia2OpsSync { !(connection?.isConnected ?? false) }
         guard need else { return }
         Tinode.linia2Event?("reconnect-resume", ["why": reason])
         _ = reconnectNow(interactively: true, reset: false)
@@ -1423,27 +1425,30 @@ public class Tinode {
                     return false
                 }
             }
-            if !reset && connection!.isFreshlyConnecting {
+            // LINIA2 (1025): локальная ссылка — disconnect() ниже может синхронно обнулить self.connection (обработчики
+            // обрыва; с повторным входом в operationsQueue), и «connection!» вылетал бы.
+            guard let conn = connection else { return false }
+            if !reset && conn.isFreshlyConnecting {
                 // LINIA2: подключение уже идёт — повторный connect закрыл бы его (invalidateAndCancel, на сервере 1005).
                 Tinode.linia2Event?("reconnect-skip", ["why": "connecting", "interactive": interactively ? 1 : 0])
                 return true
             }
-            if connection!.isConnected {
+            if conn.isConnected {
                 // We are done unless we need to reset the connection.
                 if !reset {
                     return true
                 }
                 Tinode.linia2Event?("reconnect-reset", [:])
-                connection!.disconnect()
+                conn.disconnect()
                 reconnectInteractive = true
             }
 
             // Connection exists but not connected.
             // Try to connect immediately only if requested or if
             // autoreconnect is not enabled.
-            if reconnectInteractive || !connection!.isWaitingToConnect {
+            if reconnectInteractive || !conn.isWaitingToConnect {
                 do {
-                    try connection!.connect(reconnectAutomatically: true, withParam: nil)
+                    try conn.connect(reconnectAutomatically: true, withParam: nil)
                     return true
                 } catch {
                     return false
