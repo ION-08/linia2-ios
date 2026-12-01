@@ -1130,12 +1130,19 @@ public class Tinode {
         }
     }
     public func logout() {
+        // LINIA2 (пустой чат после повторного входа): локальная база стирается СРАЗУ, а не после ответа сервера на
+        // {hi dev:null}. Раньше store.logout() выполнялся в thenFinally: если ответ задерживался (до 30 с — таймаут
+        // запроса), а пользователь уже вошёл заново (Cache.invalidate создаёт новый Tinode на той же BaseDb),
+        // запоздалый clearDb + BaseDb.default = nil стирали базу НОВОГО сеанса: чат открывался «Сообщений пока
+        // нет», отправленное не сохранялось и не уходило (testA1, первая попытка после выхода/входа).
+        // То же для myUid/serverParams: при повторном входе через этот же экземпляр (LoginVC/Credentials/
+        // Registration вызывают logout() и входят снова) запоздалое myUid = nil затирало uid нового входа.
+        myUid = nil
+        serverParams = nil
+        store?.logout()
         // setDeviceToken is thread-safe.
         setDeviceToken(token: Tinode.kNullValue).thenFinally {
             self.disconnect()
-            self.myUid = nil
-            self.serverParams = nil
-            self.store?.logout()
         }
     }
     private func handleDisconnect(isServerOriginated: Bool, code: URLSessionWebSocketTask.CloseCode, reason: String) {
