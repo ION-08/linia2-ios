@@ -326,7 +326,11 @@ final class Linia2Config {
 
     /// Функция с заданным значением по умолчанию (для выключенных по умолчанию).
     func feature(_ name: String, default value: Bool) -> Bool {
-        (section("features")[name] as? Bool) ?? value
+        // Автотест (-l2-uitest): -l2-feature-on=<имя> — функция включена независимо от app-config сервера
+        // (новые функции проверяются в CI, пока на сервере они ещё выключены).
+        if Linia2TestHook.flag("-l2-feature-on=" + name) { return true }
+        if Linia2TestHook.flag("-l2-feature-off=" + name) { return false }
+        return (section("features")[name] as? Bool) ?? value
     }
 
     struct Banner { let text: String; let color: UInt32?; let url: URL? }

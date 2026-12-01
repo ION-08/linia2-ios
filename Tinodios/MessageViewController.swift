@@ -233,6 +233,16 @@ class MessageViewController: UIViewController {
     // LINIA2: реакции — seq сообщения → эмодзи → uid; свои реакции → seq сообщения-реакции.
     var linia2Reactions: [Int: [String: [String]]] = [:]
     var linia2MyReactions: [Int: [String: Int]] = [:]
+    /// LINIA2 (next25, reactionsV2): поставленная/снятая сейчас реакция — пилюля появляется с анимацией.
+    var linia2ReactPulse: (seq: Int, emoji: String, at: Date)?
+    /// LINIA2 (next25, reactionsV2): голосовое запущено нажатием в этом показе чата — только тогда «следующее само».
+    var linia2VoiceUserChain = false
+    /// LINIA2 (next25, reactionsV2): открыть чат на этом сообщении (нажатие на уведомление): seq, до какого момента ждать.
+    var linia2JumpSeq = 0
+    var linia2JumpUntil: Date?
+    var linia2JumpLoads = 0
+    var linia2JumpDoneAt: Date?
+    var linia2JumpLoadAt: Date?
     // For updating individual messages, we need:
     // * Tinode sequence id -> messages offset.
     var messageSeqIdIndex: [Int: Int] = [:]
@@ -544,6 +554,7 @@ class MessageViewController: UIViewController {
         super.viewWillDisappear(animated)
         linia2RestorePopGesture()
         // LINIA2: уход с экрана чата — голосовое и кружок останавливаются.
+        linia2VoiceUserChain = false
         Linia2Playback.shared.stopAll()
     }
 
@@ -654,7 +665,10 @@ class MessageViewController: UIViewController {
 
     func sendAudioAttachment(url: URL, duration: Int, preview: Data) {
 
-        if duration < Constants.kMinDuration {
+        // LINIA2 (voiceWA): как в WhatsApp — короткое голосовое (от 1 с, voice.minMs) тоже отправляется.
+        let minMs = SendMessageBar.l2VoiceWA ? Int(Linia2Config.shared.number("voice", "minMs") ?? 1000) : Constants.kMinDuration
+        if duration < minMs {
+            if SendMessageBar.l2VoiceWA { UiUtils.showToast(message: L2T("l2.voice.tooShort", "Удерживайте, чтобы записать голосовое"), level: .info) }
             return
         }
         // Attachment size less base64 expansion and overhead.
@@ -953,6 +967,55 @@ extension MessageViewController: UICollectionViewDataSource {
         let seq = messages[indexPath.item].seqId
         guard seq >= s, seq < 1_000_000_000 else { return false }
         return indexPath.item == 0 || messages[indexPath.item - 1].seqId < s
+    }
+
+    /// LINIA2 (next25, reactionsV2): открыть чат на сообщении seq (нажатие на уведомление).
+    func linia2JumpTo(seq: Int) {
+        guard seq > 0 else { return }
+        linia2JumpSeq = seq
+        linia2JumpUntil = Date().addingTimeInterval(10)
+        linia2JumpLoads = 0
+        linia2JumpDoneAt = nil
+        linia2JumpLoadAt = nil
+        linia2UnreadScrollUntil = Date.distantPast   // «Новые сообщения» не перетягивает прокрутку
+        if collectionView != nil { linia2ApplyJump() }
+    }
+
+    /// true — прокрутку решает переход к сообщению (не листать вниз и не к «Новые сообщения»).
+    @discardableResult
+    func linia2ApplyJump() -> Bool {
+        guard linia2JumpSeq > 0, collectionView != nil else { return false }
+        let now = Date()
+        if let done = linia2JumpDoneAt {
+            // После перехода ещё 2 с держим сообщение на месте (догрузка ленты не утаскивает вниз).
+            if now.timeIntervalSince(done) > 2 { linia2JumpSeq = 0; return false }
+        } else if let until = linia2JumpUntil, until < now {
+            linia2JumpSeq = 0   // сообщения так и нет (удалено?) — обычное поведение
+            return false
+        }
+        guard let i = messageSeqIdIndex[linia2JumpSeq], i < messages.count else {
+            // Ещё нет в ленте: старше загруженного — догрузить историю (не чаще раза в 0,8 с, до 15 страниц).
+            if let first = messages.first?.seqId, first > linia2JumpSeq, first > 1, linia2JumpLoads < 15,
+               linia2JumpLoadAt.map({ now.timeIntervalSince($0) > 0.8 }) ?? true {
+                linia2JumpLoads += 1
+                linia2JumpLoadAt = now
+                interactor?.loadPreviousPage()
+            }
+            return true
+        }
+        let path = IndexPath(item: i, section: 0)
+        collectionView.layoutIfNeeded()
+        collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
+        if linia2JumpDoneAt == nil {
+            linia2JumpDoneAt = now
+            collectionView.layoutIfNeeded()
+            if let cell = collectionView.cellForItem(at: path) as? MessageCell {
+                cell.highlightAnimated(withDuration: 3.0)
+            } else {
+                highlightCellAtPathAfterScroll = path
+            }
+        }
+        return true
     }
 
     /// LINIA2_UNREAD: при открытии — к разделителю (а не в самый низ), пока лента догружается (до 3 с). true — прокрутили.

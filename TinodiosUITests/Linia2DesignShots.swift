@@ -29,6 +29,8 @@ final class Linia2DesignShots: Linia2CallTestBase {
         if env["L2_FONT"] == "large" {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         }
+        app.launchArguments += ["-l2-fake-mic", "-l2-feature-on=voiceWA", "-l2-feature-on=reactionsV2"]   // next25: панель записи голосового без микрофона симулятора
+        if env["L2_ORIENT"] == "landscape" { XCUIDevice.shared.orientation = .landscapeLeft }   // iPad / iPhone в ландшафте
     }
 
     override class func setUp() {
@@ -141,6 +143,38 @@ final class Linia2DesignShots: Linia2CallTestBase {
                     app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
                 }
                 sleep(1)
+            }
+        }
+
+        // LINIA2 (next25): голосовое как в WhatsApp — фиксация (удержание 2 с) и «Стоп»; «Снять реакцию» в меню.
+        let rec = app.buttons["l2.chat.send"].firstMatch
+        if rec.waitForExistence(timeout: 3) {
+            if rec.value as? String == "камера" { rec.tap(); sleep(1) }
+            rec.press(forDuration: 3.2)
+            if any("l2.vrec.stop").waitForExistence(timeout: 5) {
+                shot("voice", "locked")
+                any("l2.vrec.stop").tap(); sleep(1)
+                shot("voice", "stopped")
+                if any("l2.vrec.delete").exists { any("l2.vrec.delete").tap(); sleep(1) }
+            } else {
+                shot("voice", "locked-notfound")
+            }
+        }
+        let rt = app.collectionViews.firstMatch.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Сообщение'")).firstMatch
+        let rtarget = rt.exists ? rt : app.collectionViews.firstMatch.staticTexts.firstMatch
+        if rtarget.exists {
+            rtarget.press(forDuration: 1.0)
+            if any("l2.react.🤝").waitForExistence(timeout: 5) {
+                any("l2.react.🤝").tap(); sleep(3)
+                shot("chat", "reaction-mine")
+                rtarget.press(forDuration: 1.0)
+                if any("l2.menu.unreact").waitForExistence(timeout: 5) {
+                    shot("chat", "menu-unreact")
+                    any("l2.menu.unreact").tap(); sleep(2)
+                } else if any("l2.menu").exists {
+                    shot("chat", "menu-unreact-notfound")
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap(); sleep(1)
+                }
             }
         }
 

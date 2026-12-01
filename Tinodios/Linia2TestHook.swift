@@ -44,6 +44,14 @@ final class Linia2TestLaunchView: UIView {
     }
 }
 
+/// «l2.test.react» — состояние последней реакции (MessageViewController.linia2ReactDiag) для разбора в тестах.
+final class Linia2TestReactView: UIView {
+    override var accessibilityValue: String? {
+        get { Linia2TestHook.reactProbe?() ?? "none" }
+        set {}
+    }
+}
+
 /// «l2.test.tree» — дерево файлов контейнера до и после стирания (для вложения в отчёт теста).
 final class Linia2TestTreeView: UIView {
     override var accessibilityValue: String? {
@@ -58,6 +66,8 @@ enum Linia2TestHook {
     private static var delivered = 0
     private static var kdfOK = -1
     private static var voipStep = 0
+    /// Состояние последней реакции (ставит MessageViewController при нажатии реакции; только под -l2-uitest).
+    static var reactProbe: (() -> String)?
 
     /// До подключения (в начале didFinishLaunching).
     static func applyLaunchOverrides() {
@@ -100,6 +110,12 @@ enum Linia2TestHook {
         box.addSubview(v)
         box.addSubview(tv)
         box.addSubview(lv)
+        let rv = Linia2TestReactView(frame: w.bounds)
+        rv.isAccessibilityElement = true
+        rv.accessibilityIdentifier = "l2.test.react"
+        rv.accessibilityLabel = "test-react"
+        rv.backgroundColor = .clear
+        box.addSubview(rv)
         vc.view = box
         w.rootViewController = vc
         w.isHidden = false
@@ -120,6 +136,10 @@ enum Linia2TestHook {
             waitThenReplayVoip()
         }
         if bgAnswer { keepAliveInBackground() }
+        // LINIA2 (next25): L2_TEST_OPEN_PUSH=topic:seq — «нажатие на уведомление» о сообщении seq после входа и PIN.
+        if let v = ProcessInfo.processInfo.environment["L2_TEST_OPEN_PUSH"], let c = v.lastIndex(of: ":") {
+            waitThenOpenPush(topic: String(v[..<c]), seq: String(v[v.index(after: c)...]))
+        }
         if ProcessInfo.processInfo.environment["L2_TEST_PATH_STORM"] == "1" {
             // Шторм смены сети (вылет 1013 на 5G): с запуска 30 с, каждые 200 мс, ws ping включён принудительно.
             Linia2Failover.testForcePing = true
@@ -162,6 +182,15 @@ enum Linia2TestHook {
             guard bgTask != .invalid else { return }
             UIApplication.shared.endBackgroundTask(bgTask)
             bgTask = .invalid
+        }
+    }
+
+    private static func waitThenOpenPush(topic: String, seq: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            guard Linia2TestProbe.uiReadyMs >= 0, !Linia2AppLock.shared.isLocked else { return waitThenOpenPush(topic: topic, seq: seq) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                AppDelegate.linia2OpenFromNotification(["what": "msg", "topic": topic, "seq": seq])
+            }
         }
     }
 

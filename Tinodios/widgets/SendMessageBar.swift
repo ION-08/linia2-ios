@@ -123,6 +123,33 @@ class SendMessageBar: UIView {
     }
     private var linia2RoundCancelled = false
 
+    // MARK: LINIA2 (next25): голосовые как в WhatsApp (features.voiceWA; voice.autoLockSeconds)
+    /// Нажал и держишь — запись; отпустил — отправилось; 2 с удержания или сдвиг вверх — фиксация (палец можно убрать):
+    /// «Стоп» (прослушать), «Удалить», «Отправить»; сдвиг влево — отмена (подсказка «‹ Отмена»); вибрация при старте.
+    static var l2VoiceWA: Bool { Linia2Config.shared.feature("voiceWA", default: true) }
+    private static var l2AutoLockSeconds: Double {
+        min(10, max(0, Linia2Config.shared.number("voice", "autoLockSeconds") ?? 2))
+    }
+    private var l2AutoLock: DispatchWorkItem?
+    /// Жест записи уже обработан (фиксация / отмена) — его отпускание или отмена ничего не делают.
+    private var l2RecDone = false
+    private weak var l2RecGesture: UILongPressGestureRecognizer?
+    private lazy var l2CancelHint: UILabel = {
+        let l = UILabel()
+        l.text = L2T("l2.voice.slideCancel", "‹ Отмена")
+        l.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        l.adjustsFontForContentSizeCategory = true
+        l.adjustsFontSizeToFitWidth = true
+        l.minimumScaleFactor = 0.6
+        l.textColor = L2.textSecondary
+        l.isHidden = true
+        l.isUserInteractionEnabled = false
+        l.accessibilityIdentifier = "l2.vrec.cancelHint"
+        l.accessibilityLabel = "Сдвиньте влево для отмены"
+        l.translatesAutoresizingMaskIntoConstraints = false
+        return l
+    }()
+
     private var pendingPreviewAction: PendingPreviewAction = .none
     public var pendingPreviewText: NSAttributedString? {
         get { return previewView.attributedText.length != .zero ? previewView.attributedText : nil }
@@ -172,6 +199,7 @@ class SendMessageBar: UIView {
             self.delegate?.sendMessageBar(recordAudio: .stopAndSend)
             audioLocked = false
             showAudioBar(.hidden)
+            if Self.l2VoiceWA { linia2UpdateRecordButton() }
         } else if !msg.isEmpty {
             delegate?.sendMessageBar(sendText: msg)
             inputField.text = nil
@@ -250,11 +278,18 @@ class SendMessageBar: UIView {
             return
         }
 
+        let wa = Self.l2VoiceWA
         switch sender.state {
         case .began:
             let loc = sender.location(in: self)
             self.sendButtonConstrains = CGPoint(x: self.sendButtonHorizontal.constant, y: self.sendButtonVertical.constant)
             self.sendButtonLocation = CGPoint(x: loc.x, y: loc.y)
+            if wa {
+                l2RecDone = false
+                l2RecGesture = sender
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()   // вибрация при старте записи
+                l2ScheduleAutoLock()
+            }
             UIView.animate(withDuration: 0.2, delay: 0, options: UIView.AnimationOptions.curveEaseIn, animations: {
                 self.showAudioBar(.short)
                 self.sendButtonSize.constant = Constants.kSendButtonSizePressed
@@ -265,13 +300,25 @@ class SendMessageBar: UIView {
             }, completion: nil)
             self.delegate?.sendMessageBar(recordAudio: .start)
         case .ended:
+            if wa {
+                l2AutoLock?.cancel()
+                if l2RecDone { return }
+                l2RecDone = true
+            }
             if inputField.actualText.isEmpty && !audioLocked {
                 audioBarState(.stopAndDelete)
                 self.delegate?.sendMessageBar(recordAudio: .stopAndSend)
             }
-        case .cancelled:
-            break
+        case .cancelled, .failed:
+            // LINIA2 (voiceWA): жест отменила система (входящий звонок, уведомление) — запись не зависает, а отменяется.
+            if wa && !l2RecDone && !audioLocked {
+                l2AutoLock?.cancel()
+                l2RecDone = true
+                audioBarState(.stopAndDelete)
+                self.delegate?.sendMessageBar(recordAudio: .stopAndDelete)
+            }
         case .changed:
+            if wa && l2RecDone { return }
             // Constrain movements to either strictly horizontal or strictly vertical.
             let loc = sender.location(in: self)
             // dX and dY are negative: the movement is up and to the left.
@@ -285,14 +332,24 @@ class SendMessageBar: UIView {
                 // Vertical move.
                 dX = 0
             }
+            if wa {
+                l2CancelHint.transform = CGAffineTransform(translationX: dX * 0.6, y: 0)
+                l2CancelHint.alpha = max(0.2, 1 + dX / 80)
+            }
             if dX < -60 {
                 // User swiped to "Trash".
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if wa {
+                    l2AutoLock?.cancel()
+                    l2RecDone = true
+                }
                 audioLocked = false
                 sender.isEnabled = false
                 audioBarState(.stopAndDelete)
                 self.delegate?.sendMessageBar(recordAudio: .stopAndDelete)
                 sender.isEnabled = true
+            } else if dY < -60 && wa {
+                l2LockRecording(sender)
             } else if dY < -60 {
                 // User swiped to "Lock".
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -308,6 +365,36 @@ class SendMessageBar: UIView {
         default:
             break
         }
+    }
+
+    /// LINIA2 (voiceWA): фиксация записи — сдвигом вверх или удержанием 2 с.
+    private func l2LockRecording(_ g: UILongPressGestureRecognizer?) {
+        guard !audioLocked else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        l2AutoLock?.cancel()
+        l2AutoLock = nil
+        l2RecDone = true
+        audioLocked = true
+        if let g = g {
+            g.isEnabled = false
+            g.isEnabled = true
+        }
+        audioBarState(.lock)
+        self.layoutIfNeeded()
+        sendButton.accessibilityLabel = "Отправить"
+        UIAccessibility.post(notification: .announcement, argument: "Запись зафиксирована")
+    }
+
+    private func l2ScheduleAutoLock() {
+        l2AutoLock?.cancel()
+        let secs = Self.l2AutoLockSeconds
+        guard secs > 0 else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.audioLocked, !self.l2RecDone, !self.audioView.isHidden else { return }
+            self.l2LockRecording(self.l2RecGesture)
+        }
+        l2AutoLock = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + secs, execute: w)
     }
 
     @IBAction func enablePeerMessagingClicked(_ sender: Any) {
@@ -403,6 +490,30 @@ class SendMessageBar: UIView {
         sendButton.accessibilityIdentifier = "l2.chat.send"
         sendButton.accessibilityLabel = "Отправить"
         inputField.accessibilityIdentifier = "l2.chat.input"
+        // LINIA2 (voiceWA): панель записи голосового — для автотестов и VoiceOver.
+        deleteAudioButton.accessibilityIdentifier = "l2.vrec.delete"
+        deleteAudioButton.accessibilityLabel = "Удалить запись"
+        stopAudioRecordingButton.accessibilityIdentifier = "l2.vrec.stop"
+        stopAudioRecordingButton.accessibilityLabel = "Стоп"
+        playAudioButton.accessibilityIdentifier = "l2.vrec.play"
+        playAudioButton.accessibilityLabel = "Прослушать"
+        pauseAudioButton.accessibilityIdentifier = "l2.vrec.pause"
+        pauseAudioButton.accessibilityLabel = "Пауза"
+        audioDurationLabel.accessibilityIdentifier = "l2.vrec.timer"
+        wavePreviewImageView.accessibilityIdentifier = "l2.vrec.wave"
+        verticalSliderView.accessibilityIdentifier = "l2.vrec.lock"
+        audioDurationLabel.adjustsFontForContentSizeCategory = true
+        if Self.l2VoiceWA {
+            // Запись начинается быстрее (как в WhatsApp); короткое нажатие — по-прежнему переключение микрофон ⇄ камера.
+            for g in sendButton.gestureRecognizers ?? [] {
+                if let lp = g as? UILongPressGestureRecognizer { lp.minimumPressDuration = 0.25 }
+            }
+            addSubview(l2CancelHint)
+            NSLayoutConstraint.activate([
+                l2CancelHint.centerYAnchor.constraint(equalTo: audioView.centerYAnchor),
+                l2CancelHint.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -14),
+                l2CancelHint.widthAnchor.constraint(lessThanOrEqualToConstant: 120)])
+        }
         // L2_UI1129: аппаратная клавиатура (iPad/Mac) — Enter отправляет, Shift+Enter — новая строка.
         inputField.l2SendOnEnter = { [weak self] in
             guard let self = self else { return }
@@ -471,6 +582,19 @@ class SendMessageBar: UIView {
 
     // Un-locked audio recording, show duration label & wave.
     func showAudioBar(_ state: AudioBarState) {
+        if Self.l2VoiceWA {
+            l2CancelHint.isHidden = state != .short
+            l2CancelHint.transform = .identity
+            l2CancelHint.alpha = 1
+            if state == .short { bringSubviewToFront(l2CancelHint) }
+            switch state {
+            case .short: audioDurationLabel.accessibilityValue = "запись"
+            case .longInitial: audioDurationLabel.accessibilityValue = "фиксация"
+            case .longPaused: audioDurationLabel.accessibilityValue = "остановлено"
+            case .longPlayback: audioDurationLabel.accessibilityValue = "прослушивание"
+            case .hidden: audioDurationLabel.accessibilityValue = "нет"
+            }
+        }
         if state == .hidden || state == .short {
             deleteAudioButton.show(false)
             playAudioButton.show(false)
@@ -521,7 +645,8 @@ class SendMessageBar: UIView {
             wavePreviewImageView.isHidden = false
             if state == .short {
                 wavePreviewLeading.constant = 8
-                wavePreviewImageView.waveInsets = Constants.kWaveInsetsShort
+                // LINIA2 (voiceWA): справа от волны — подсказка «‹ Отмена».
+                wavePreviewImageView.waveInsets = Self.l2VoiceWA ? UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 150) : Constants.kWaveInsetsShort
             } else {
                 wavePreviewLeading.constant = 40
                 wavePreviewImageView.waveInsets = Constants.kWaveInsetsLong

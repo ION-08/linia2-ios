@@ -22,6 +22,14 @@ extension MessageViewController {
     static let kL2MoreReactions = ["👎", "❌", "💯", "🤔", "👀", "💰", "🚀", "😮", "😢", "🎉", "⏳", "📌"]
     static let kL2DefaultMessageMenu = ["reply", "copy", "forward", "edit", "pin", "delete", "deleteAll", "report"]
     static let kL2ChipTag = 0x4C52   // ряд пилюль реакций под пузырём (MessageCell.point(inside:) учитывает его)
+    /// LINIA2 (next25): реакции v2 — снятие повторным нажатием и через меню, без ложных срабатываний при прокрутке,
+    /// анимация; открытие чата по уведомлению на сообщении; голосовые не играют сами при открытии.
+    static var l2ReactionsV2: Bool { Linia2Config.shared.feature("reactionsV2", default: true) }
+    /// reactionsV2: шрифт пилюли растёт с Dynamic Type (не больше 22 pt), отступ под сообщением — по высоте пилюли.
+    static var l2ChipFont: UIFont {
+        guard l2ReactionsV2 else { return .systemFont(ofSize: 15, weight: .semibold) }
+        return UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 22)
+    }
 
     /// Первый ряд реакций (reactions.primary; старое reactions.emoji — тоже первый ряд).
     static var l2PrimaryReactions: [String] { Linia2Config.shared.reactionList("primary") ?? Linia2Config.shared.reactionEmoji ?? kL2PrimaryReactions }
@@ -67,14 +75,52 @@ extension MessageViewController {
             DispatchQueue.main.async { [weak self] in
                 self?.collectionView?.collectionViewLayout.invalidateLayout()
                 self?.collectionView?.reloadData()
+                self?.linia2RerenderVisibleReactions()
             }
         }
         return visible
     }
 
+    /// Прямая перерисовка пилюль в видимых ячейках (reloadData мог не дойти до ячейки: после открытия по уведомлению
+    /// пилюля на своём свежем сообщении появлялась только после повторного открытия чата).
+    func linia2RerenderVisibleReactions() {
+        guard let cv = collectionView else { return }
+        cv.layoutIfNeeded()
+        for case let cell as MessageCell in cv.visibleCells {
+            guard let ip = cv.indexPath(for: cell), ip.item < messages.count else { continue }
+            linia2RenderReactions(cell: cell, message: messages[ip.item])
+        }
+    }
+
+    /// Только для автотестов (l2.test.react): состояние реакции на сообщение seq — данные, индекс, ячейка, ряд пилюль.
+    func linia2ReactDiag(_ seq: Int) -> String {
+        var p: [String] = ["seq=\(seq)"]
+        p.append("vc=" + (isViewLoaded && view.window != nil ? "on" : "off"))
+        p.append("map=" + (linia2Reactions[seq].map { $0.keys.sorted().joined(separator: ",") } ?? "-"))
+        p.append("mine=" + (linia2MyReactions[seq].map { $0.keys.sorted().joined(separator: ",") } ?? "-"))
+        p.append("n=\(messages.count) last=\(messages.last?.seqId ?? -1)")
+        guard let i = messageSeqIdIndex[seq] else { p.append("idx=-"); return p.joined(separator: " ") }
+        p.append("idx=\(i)")
+        if i < messages.count { p.append("mseq=\(messages[i].seqId)") }
+        guard let cv = collectionView else { p.append("cv=-"); return p.joined(separator: " ") }
+        p.append("items=\(cv.numberOfItems(inSection: 0))")
+        if let cell = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? MessageCell {
+            p.append("cell=\(cell.seqId) h=\(Int(cell.bounds.height))")
+            if let row = cell.contentView.viewWithTag(Self.kL2ChipTag) {
+                p.append("row=\(Int(row.frame.minY))/\(Int(row.frame.height)) hid=\(row.isHidden ? 1 : 0)")
+            } else {
+                p.append("row=-")
+            }
+        } else {
+            p.append("cell=-")
+        }
+        return p.joined(separator: " ")
+    }
+
     /// Дополнительный отступ под сообщением с реакциями.
     func linia2ReactionSpacing(for seq: Int) -> CGFloat {
-        (linia2Reactions[seq]?.isEmpty ?? true) || !Linia2Config.shared.feature("reactions") ? 0 : 30
+        (linia2Reactions[seq]?.isEmpty ?? true) || !Linia2Config.shared.feature("reactions") ? 0
+            : (Self.l2ReactionsV2 ? max(30, (Self.l2ChipFont.lineHeight + 6 + 4).rounded(.up)) : 30)
     }
 
     /// Пилюли «эмодзи + счётчик» под пузырём; своя — мятная; нажатие ставит/снимает.
@@ -92,11 +138,12 @@ extension MessageViewController {
         row.spacing = 6
         row.tag = Self.kL2ChipTag
         row.accessibilityIdentifier = "l2.reactions.\(message.seqId)"
+        let v2 = Self.l2ReactionsV2
         for (emoji, users) in sorted.prefix(6) {
             let my = mineSet.contains(emoji)
-            let b = UIButton(type: .custom)
+            let b: UIButton = v2 ? Linia2ReactionChip(type: .custom) : UIButton(type: .custom)
             b.setTitle(users.count > 1 ? "\(emoji) \(users.count)" : emoji, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+            b.titleLabel?.font = Self.l2ChipFont
             b.setTitleColor(my ? L2.onAccent : L2.textPrimary, for: .normal)
             b.backgroundColor = my ? L2.hex(Linia2Config.shared.color("accent") ?? 0x7EE0C3) : L2.surface2
             b.layer.cornerRadius = 13
@@ -105,14 +152,37 @@ extension MessageViewController {
             b.accessibilityLabel = "Реакция \(emoji) \(users.count)" + (my ? ", моя" : "")
             b.accessibilityIdentifier = "l2.reaction.\(emoji)"
             let seq = message.seqId
-            b.addAction(UIAction { [weak self] _ in self?.linia2ToggleReaction(emoji, on: seq) }, for: .touchUpInside)
+            if let chip = b as? Linia2ReactionChip {
+                // reactionsV2: нажатие засчитывается, только если палец не сдвинулся и лента не прокручивалась.
+                chip.accessibilityHint = my ? "Снять реакцию" : "Поставить реакцию"
+                chip.addAction(UIAction { [weak self, weak chip] _ in
+                    guard let chip = chip, chip.l2IsCleanTap else { return }
+                    self?.linia2ToggleReaction(emoji, on: seq)
+                }, for: .touchUpInside)
+                if let p = linia2ReactPulse, p.seq == seq, p.emoji == emoji, Date().timeIntervalSince(p.at) < 1.5 {
+                    linia2ReactPulse = nil
+                    chip.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+                    chip.alpha = 0.2
+                    UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.55, initialSpringVelocity: 0.8,
+                                   options: [.allowUserInteraction, .beginFromCurrentState]) {
+                        chip.transform = .identity
+                        chip.alpha = 1
+                    }
+                }
+            } else {
+                b.addAction(UIAction { [weak self] _ in self?.linia2ToggleReaction(emoji, on: seq) }, for: .touchUpInside)
+            }
             row.addArrangedSubview(b)
         }
         row.isAccessibilityElement = false
         row.accessibilityLabel = "Реакции: " + sorted.map { "\($0.key) \($0.value.count)" }.joined(separator: ", ")
         let size = row.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let c = cell.containerView.frame
-        let x = isFromCurrentSender(message: message) ? max(4, c.maxX - size.width - 4) : c.minX + 4
+        var x = isFromCurrentSender(message: message) ? max(4, c.maxX - size.width - 4) : c.minX + 4
+        if v2 {   // узкий экран / крупный шрифт: ряд пилюль не вылезает за край ленты
+            let limit = cell.contentView.bounds.width - 4
+            if x + size.width > limit { x = max(4, limit - size.width) }
+        }
         row.frame = CGRect(x: x, y: c.maxY + 2, width: size.width, height: max(26, size.height))
         cell.contentView.addSubview(row)
     }
@@ -129,6 +199,8 @@ extension MessageViewController {
 
     @objc private func linia2DoubleTap(_ g: UITapGestureRecognizer) {
         guard Linia2Config.shared.feature("reactions") else { return }
+        // reactionsV2: два быстрых касания во время прокрутки — не реакция.
+        if Self.l2ReactionsV2, let cv = collectionView, cv.isDragging || cv.isDecelerating { return }
         guard let cv = collectionView, let ip = cv.indexPathForItem(at: g.location(in: cv)), ip.item < messages.count else { return }
         let msg = messages[ip.item]
         guard !msg.isDeleted, msg.seqId > 0 else { return }
@@ -142,7 +214,27 @@ extension MessageViewController {
     func linia2ToggleReaction(_ emoji: String, on seq: Int) {
         guard let topic = topic else { return }
         L2.haptic()
+        if Linia2TestHook.enabled { Linia2TestHook.reactProbe = { [weak self] in self?.linia2ReactDiag(seq) ?? "vc=gone" } }
         let remove = linia2MyReactions[seq]?[emoji] != nil
+        var removeAnimated = false
+        if Self.l2ReactionsV2 {
+            if remove {
+                // Снятие — пилюля плавно исчезает, затем лента перечитывается.
+                if let i = messageSeqIdIndex[seq], let cell = collectionView?.cellForItem(at: IndexPath(item: i, section: 0)),
+                   let row = cell.contentView.viewWithTag(Self.kL2ChipTag) as? UIStackView,
+                   let chip = row.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "l2.reaction.\(emoji)" }) {
+                    removeAnimated = true
+                    UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .allowUserInteraction]) {
+                        chip.transform = CGAffineTransform(scaleX: 0.3, y: 0.3)
+                        chip.alpha = 0
+                    }
+                }
+                linia2ReactPulse = nil
+            } else {
+                linia2ReactPulse = (seq: seq, emoji: emoji, at: Date())
+            }
+            UIAccessibility.post(notification: .announcement, argument: remove ? "Реакция снята" : "Реакция \(emoji)")
+        }
         var head: [String: JSONValue] = ["reply": .string(String(seq)), (remove ? Self.kL2UnreactHeader : Self.kL2ReactHeader): .string(emoji)]
         for (k, v) in Linia2Burn.extraHead(topic: topic.name) ?? [:] { head[k] = v }   // режим самоуничтожения
         // Сервер не присылает своё сообщение обратно (noecho), поэтому ленту перечитываем сами:
@@ -151,6 +243,14 @@ extension MessageViewController {
         topic.publish(content: Drafty(content: emoji), withExtraHeaders: head).then(
             onSuccess: { [weak self] _ in
                 DispatchQueue.main.async { self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false) }
+                // Сервер подтвердил: ещё раз перечитать ленту и перерисовать (пилюля на своём свежем сообщении
+                // не должна зависеть от того, успела ли лента обновиться в первый раз).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+                    self?.collectionView?.collectionViewLayout.invalidateLayout()
+                    self?.collectionView?.reloadData()
+                    self?.linia2RerenderVisibleReactions()
+                }
                 return nil
             },
             onFailure: { err in
@@ -158,7 +258,20 @@ extension MessageViewController {
                 DispatchQueue.main.async { UiUtils.showToast(message: remove ? "Не удалось снять реакцию" : "Не удалось отправить реакцию") }
                 return nil
             })
-        interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+        if removeAnimated {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+            }
+        } else {
+            interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+        }
+    }
+
+    /// reactionsV2: пункт меню «Снять реакцию» — снять все свои реакции с сообщения.
+    @objc func linia2UnreactMenu(sender: UIMenuController) {
+        guard let item = sender.menuItems?.first as? MessageMenuItem, item.seqId > 0 else { return }
+        let mine: [String] = linia2MyReactions[item.seqId].map { Array($0.keys) } ?? []
+        for e in mine { linia2ToggleReaction(e, on: item.seqId) }
     }
 }
 
@@ -927,6 +1040,12 @@ extension MessageViewController {
             }
         }
         let canReact = cfg.feature("reactions") && seq > 0 && !cell.isDeleted && (messageSeqIdIndex[seq].map { messages[$0].isSynced } ?? false)
+        // reactionsV2: есть своя реакция — первым пунктом «Снять реакцию».
+        if canReact && Self.l2ReactionsV2, let mine = linia2MyReactions[seq], !mine.isEmpty {
+            let title = L2T("l2.menu.unreact", "Снять реакцию") + (mine.count == 1 ? " " + (mine.keys.first ?? "") : "")
+            actions.insert(Linia2MenuAction(id: "unreact", title: title, symbol: "minus.circle", destructive: false,
+                                            action: #selector(linia2UnreactMenu(sender:))), at: 0)
+        }
         let frame = cell.containerView.convert(cell.containerView.bounds, to: nil)
         let snap = Self.linia2Snapshot(of: cell.containerView, frame: frame)
         // L2_CTXMENU: клавиатура закрывается на время меню (иначе закрывала бы его низ) и возвращается,
@@ -1001,5 +1120,50 @@ extension MessageViewController {
             L2.haptic()
             linia2Perform(#selector(showReplyPreview(sender:)), seq: msg.seqId)
         }
+    }
+}
+
+// MARK: - LINIA2 (next25, reactionsV2): пилюля реакции без ложных срабатываний
+
+/// Нажатие засчитывается, только если палец сдвинулся не больше чем на 8 pt и лента не прокручивалась в момент касания
+/// (раньше: начал прокрутку с пилюли — реакция ставилась/снималась).
+final class Linia2ReactionChip: UIButton {
+    private var start: CGPoint?
+    private var moved = false
+    private var scrollingAtStart = false
+
+    /// Касание «чистое»: без сдвига и не во время прокрутки (VoiceOver/клавиатура — всегда чистое).
+    var l2IsCleanTap: Bool {
+        defer { start = nil; moved = false; scrollingAtStart = false }
+        return !moved && !scrollingAtStart && !enclosingScrollViewIsMoving
+    }
+
+    private var enclosingScrollViewIsMoving: Bool {
+        var v = superview
+        while let x = v {
+            if let sc = x as? UIScrollView, sc.isDragging || sc.isDecelerating { return true }
+            v = x.superview
+        }
+        return false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        start = touches.first?.location(in: window)
+        moved = false
+        scrollingAtStart = enclosingScrollViewIsMoving
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let s = start, let p = touches.first?.location(in: window), hypot(p.x - s.x, p.y - s.y) > 8 {
+            moved = true
+            isHighlighted = false
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        moved = true
+        super.touchesCancelled(touches, with: event)
     }
 }

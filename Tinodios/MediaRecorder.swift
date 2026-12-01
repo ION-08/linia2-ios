@@ -52,7 +52,7 @@ class MediaRecorder: NSObject {
         AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
     ]
 
-    private var updateTimer: Timer!
+    private var updateTimer: Timer?
     private var latestRecordName: String?
     private var audioSampler = AudioSampler()
 
@@ -66,14 +66,50 @@ class MediaRecorder: NSObject {
     public var recordFileURL: URL? {
         guard let name = self.latestRecordName else { return nil }
         let path = FileManager.default.urls(for: self.saveRecordingToPath, in: .userDomainMask)[0]
-        return path.appendingPathComponent("\(name).m4a")
+        return path.appendingPathComponent("\(name).\(MediaRecorder.fakeMic ? "wav" : "m4a")")
     }
 
     public var isRecording: Bool {
-        return self.audioRecorder.isRecording
+        if MediaRecorder.fakeMic { return fakeStartedAt != nil }
+        return self.audioRecorder?.isRecording ?? false
+    }
+
+    // MARK: LINIA2 (next25, features.voiceWA): тестовый режим записи — тишина без микрофона.
+    /// Только под -l2-uitest и -l2-fake-mic: в симуляторе CI микрофона нет (и системного запроса доступа не будет);
+    /// «запись» — тишина (WAV 8 кГц), уровень для волны — синтетический, длительность — по часам.
+    static var fakeMic: Bool { Linia2TestHook.flag("-l2-fake-mic") }
+    private var fakeStartedAt: Date?
+    /// Запись уже остановлена (повторный stop() — например, «Отправить» после «Стоп» — не обнуляет длительность).
+    private var finished = false
+
+    private func startFake() {
+        self.latestRecordName = NSUUID().uuidString
+        self.audioSampler = AudioSampler()
+        self.finished = false
+        self.fakeStartedAt = Date()
+        self.duration = 0
+        self.updateTimer?.invalidate()
+        self.updateTimer = Timer.scheduledTimer(timeInterval: self.timerPrecision, target: self, selector: #selector(self.recordUpdate), userInfo: nil, repeats: true)
+        self.delegate?.didStartRecording(recorder: self)
+    }
+
+    private static func silentWav(seconds: TimeInterval) -> Data {
+        let rate = 8000, n = max(1, Int(seconds * Double(rate)))
+        var d = Data()
+        func u32(_ v: Int) { var x = UInt32(v).littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: Int) { var x = UInt16(v).littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append("RIFF".data(using: .ascii)!); u32(36 + n); d.append("WAVE".data(using: .ascii)!)
+        d.append("fmt ".data(using: .ascii)!); u32(16); u16(1); u16(1); u32(rate); u32(rate); u16(1); u16(8)
+        d.append("data".data(using: .ascii)!); u32(n)
+        d.append(Data(repeating: 0x80, count: n))
+        return d
     }
 
     public func start() {
+        if MediaRecorder.fakeMic {
+            startFake()
+            return
+        }
         let recordTimeLimit: TimeInterval? = self.maxDuration != nil ? TimeInterval(self.maxDuration!) / 1000 : nil
 
         switch self.session.recordPermission {
@@ -103,6 +139,7 @@ class MediaRecorder: NSObject {
 
     private func startRecording(forDuration: TimeInterval?) {
         self.latestRecordName = NSUUID().uuidString
+        self.finished = false
         do {
             try self.session.setCategory(AVAudioSession.Category.playAndRecord, options: .defaultToSpeaker)
             self.audioRecorder = try AVAudioRecorder(url: self.recordFileURL!, settings: settings)
@@ -136,6 +173,32 @@ class MediaRecorder: NSObject {
     public func stop(discard: Bool = false) {
         guard let recordURL = self.recordFileURL else { return }
 
+        if finished {
+            // LINIA2: уже остановлена («Стоп» → прослушали → «Отправить» / «Удалить»): длительность и файл не трогаем.
+            if discard {
+                self.delete()
+                self.delegate?.didFailRecording(recorder: self, MediaRecorderError.cancelledByUser)
+            }
+            return
+        }
+        finished = true
+
+        if MediaRecorder.fakeMic {
+            let secs = Date().timeIntervalSince(fakeStartedAt ?? Date())
+            fakeStartedAt = nil
+            updateTimer?.invalidate()
+            if discard {
+                self.delete()
+                self.delegate?.didFailRecording(recorder: self, MediaRecorderError.cancelledByUser)
+            } else {
+                try? MediaRecorder.silentWav(seconds: secs).write(to: recordURL)
+                self.duration = Int(secs * 1000)
+                self.delegate?.didFinishRecording(recorder: self, url: recordURL, duration: secs)
+            }
+            return
+        }
+        guard self.audioRecorder != nil else { return }
+
         let duration = self.audioRecorder.currentTime
         self.audioRecorder.stop()
         if discard {
@@ -153,7 +216,7 @@ class MediaRecorder: NSObject {
     }
 
     public func pause() {
-        guard self.recordFileURL != nil else { return }
+        guard self.recordFileURL != nil, !MediaRecorder.fakeMic, self.audioRecorder != nil else { return }
         self.audioRecorder.pause()
     }
 
@@ -183,14 +246,23 @@ class MediaRecorder: NSObject {
     }
 
     @objc func recordUpdate() {
-        if self.audioRecorder.isRecording {
+        if MediaRecorder.fakeMic {
+            guard let t0 = fakeStartedAt else { updateTimer?.invalidate(); return }
+            let t = Date().timeIntervalSince(t0)
+            let amplitude = Float(0.35 + 0.3 * sin(t * 9) * sin(t * 2.3))
+            self.audioSampler.put(amplitude)
+            self.delegate?.didUpdateRecording(recorder: self, amplitude: amplitude, atTime: t)
+            self.duration = Int(t * 1000)
+            return
+        }
+        if self.audioRecorder?.isRecording ?? false {
             self.audioRecorder.updateMeters()
             let amplitude = pow(10, 0.1 * self.audioRecorder.averagePower(forChannel: 0))
             self.audioSampler.put(amplitude)
             self.delegate?.didUpdateRecording(recorder: self, amplitude: amplitude, atTime: self.audioRecorder.currentTime)
             self.duration = Int(self.audioRecorder.currentTime * 1000)
         } else {
-            self.updateTimer.invalidate()
+            self.updateTimer?.invalidate()
         }
     }
 }
@@ -198,12 +270,12 @@ class MediaRecorder: NSObject {
 
 extension MediaRecorder: AVAudioRecorderDelegate {
     func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        updateTimer.invalidate()
+        updateTimer?.invalidate()
     }
 
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
         Cache.log.error("Error while recording: %@", error?.localizedDescription ?? "nil")
-        updateTimer.invalidate()
+        updateTimer?.invalidate()
     }
 }
 
