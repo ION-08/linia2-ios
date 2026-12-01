@@ -44,6 +44,14 @@ final class Linia2TestLaunchView: UIView {
     }
 }
 
+/// «l2.test.react» — состояние последней реакции (MessageViewController.linia2ReactDiag) для разбора в тестах.
+final class Linia2TestReactView: UIView {
+    override var accessibilityValue: String? {
+        get { Linia2TestHook.reactProbe?() ?? "none" }
+        set {}
+    }
+}
+
 /// «l2.test.tree» — дерево файлов контейнера до и после стирания (для вложения в отчёт теста).
 final class Linia2TestTreeView: UIView {
     override var accessibilityValue: String? {
@@ -58,6 +66,8 @@ enum Linia2TestHook {
     private static var delivered = 0
     private static var kdfOK = -1
     private static var voipStep = 0
+    /// Состояние последней реакции (ставит MessageViewController при нажатии реакции; только под -l2-uitest).
+    static var reactProbe: (() -> String)?
 
     /// До подключения (в начале didFinishLaunching).
     static func applyLaunchOverrides() {
@@ -100,6 +110,12 @@ enum Linia2TestHook {
         box.addSubview(v)
         box.addSubview(tv)
         box.addSubview(lv)
+        let rv = Linia2TestReactView(frame: w.bounds)
+        rv.isAccessibilityElement = true
+        rv.accessibilityIdentifier = "l2.test.react"
+        rv.accessibilityLabel = "test-react"
+        rv.backgroundColor = .clear
+        box.addSubview(rv)
         vc.view = box
         w.rootViewController = vc
         w.isHidden = false

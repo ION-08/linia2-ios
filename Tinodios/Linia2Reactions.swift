@@ -75,9 +75,46 @@ extension MessageViewController {
             DispatchQueue.main.async { [weak self] in
                 self?.collectionView?.collectionViewLayout.invalidateLayout()
                 self?.collectionView?.reloadData()
+                self?.linia2RerenderVisibleReactions()
             }
         }
         return visible
+    }
+
+    /// Прямая перерисовка пилюль в видимых ячейках (reloadData мог не дойти до ячейки: после открытия по уведомлению
+    /// пилюля на своём свежем сообщении появлялась только после повторного открытия чата).
+    func linia2RerenderVisibleReactions() {
+        guard let cv = collectionView else { return }
+        cv.layoutIfNeeded()
+        for case let cell as MessageCell in cv.visibleCells {
+            guard let ip = cv.indexPath(for: cell), ip.item < messages.count else { continue }
+            linia2RenderReactions(cell: cell, message: messages[ip.item])
+        }
+    }
+
+    /// Только для автотестов (l2.test.react): состояние реакции на сообщение seq — данные, индекс, ячейка, ряд пилюль.
+    func linia2ReactDiag(_ seq: Int) -> String {
+        var p: [String] = ["seq=\(seq)"]
+        p.append("vc=" + (isViewLoaded && view.window != nil ? "on" : "off"))
+        p.append("map=" + (linia2Reactions[seq].map { $0.keys.sorted().joined(separator: ",") } ?? "-"))
+        p.append("mine=" + (linia2MyReactions[seq].map { $0.keys.sorted().joined(separator: ",") } ?? "-"))
+        p.append("n=\(messages.count) last=\(messages.last?.seqId ?? -1)")
+        guard let i = messageSeqIdIndex[seq] else { p.append("idx=-"); return p.joined(separator: " ") }
+        p.append("idx=\(i)")
+        if i < messages.count { p.append("mseq=\(messages[i].seqId)") }
+        guard let cv = collectionView else { p.append("cv=-"); return p.joined(separator: " ") }
+        p.append("items=\(cv.numberOfItems(inSection: 0))")
+        if let cell = cv.cellForItem(at: IndexPath(item: i, section: 0)) as? MessageCell {
+            p.append("cell=\(cell.seqId) h=\(Int(cell.bounds.height))")
+            if let row = cell.contentView.viewWithTag(Self.kL2ChipTag) {
+                p.append("row=\(Int(row.frame.minY))/\(Int(row.frame.height)) hid=\(row.isHidden ? 1 : 0)")
+            } else {
+                p.append("row=-")
+            }
+        } else {
+            p.append("cell=-")
+        }
+        return p.joined(separator: " ")
     }
 
     /// Дополнительный отступ под сообщением с реакциями.
@@ -177,6 +214,7 @@ extension MessageViewController {
     func linia2ToggleReaction(_ emoji: String, on seq: Int) {
         guard let topic = topic else { return }
         L2.haptic()
+        if Linia2TestHook.enabled { Linia2TestHook.reactProbe = { [weak self] in self?.linia2ReactDiag(seq) ?? "vc=gone" } }
         let remove = linia2MyReactions[seq]?[emoji] != nil
         var removeAnimated = false
         if Self.l2ReactionsV2 {
@@ -211,6 +249,7 @@ extension MessageViewController {
                     self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
                     self?.collectionView?.collectionViewLayout.invalidateLayout()
                     self?.collectionView?.reloadData()
+                    self?.linia2RerenderVisibleReactions()
                 }
                 return nil
             },

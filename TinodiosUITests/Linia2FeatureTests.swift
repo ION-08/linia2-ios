@@ -778,15 +778,18 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         }
         pickInMenu()
         if !chip.waitForExistence(timeout: 15) {
-            // Разбор: реакция не дошла или лента не перерисовалась? Переоткрыть чат и посмотреть снова.
+            // Разбор: реакция не дошла или лента не перерисовалась? Состояние приложения, затем переоткрыть чат.
+            let diag = any("l2.test.react").value as? String ?? "?"
+            let att = XCTAttachment(string: diag); att.name = "react-diag"; att.lifetime = .keepAlways; add(att)
+            print("L2-REACT-DIAG: \(diag)")
             screenshot("legacy-no-chip")
             any("l2.chat.back").tap(); sleep(1)
             openChat(with: peerName)
             let again = app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
                 .descendants(matching: .any)["l2.reaction.\(e)"].firstMatch
             XCTFail(again.waitForExistence(timeout: 10)
-                    ? "реакция ушла, но пилюля появилась только после повторного открытия чата (не перерисовалась)"
-                    : "реакция не появилась и после повторного открытия чата (не отправилась / не дошла)")
+                    ? "реакция ушла, но пилюля появилась только после повторного открытия чата (не перерисовалась); состояние: \(diag)"
+                    : "реакция не появилась и после повторного открытия чата (не отправилась / не дошла); состояние: \(diag)")
             return
         }
         chip.tap()
