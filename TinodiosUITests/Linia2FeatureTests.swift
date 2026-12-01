@@ -581,8 +581,14 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
 
     // MARK: - LINIA2 (next25): голосовые как в WhatsApp (features.voiceWA); запись — тишина (-l2-fake-mic)
 
+    /// next25: функции включены в тесте независимо от app-config сервера (там они могут быть ещё выключены).
+    private func forceNext25() {
+        app.launchArguments += ["-l2-feature-on=voiceWA", "-l2-feature-on=reactionsV2"]
+    }
+
     private func openVoiceChat() {
         app.launchArguments.append("-l2-fake-mic")
+        forceNext25()
         openPeerChat()
     }
 
@@ -689,6 +695,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     // MARK: - LINIA2 (next25): реакции v2 (features.reactionsV2)
 
     func testR1_ReactionToggleMenuAndScroll() {
+        forceNext25()
         openPeerChat()
         let text = "Реакция " + Self.stamp + "-" + String(Int.random(in: 100...999))   // свой текст на каждый повтор теста
         send(text)
@@ -769,6 +776,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     /// Нажатие на уведомление — чат открывается ровно на сообщении seq (не на первом непрочитанном / за день);
     /// голосовое из уведомления само не играет.
     func testR2_PushOpensOnExactMessage() throws {
+        forceNext25()
         openPeerChat()
         let (b, topic) = try peer()
         guard let peerUid = b.uid else { XCTFail("нет uid собеседника"); return }

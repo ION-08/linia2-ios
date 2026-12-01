@@ -29,7 +29,7 @@ final class Linia2DesignShots: Linia2CallTestBase {
         if env["L2_FONT"] == "large" {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         }
-        app.launchArguments += ["-l2-fake-mic"]   // next25: панель записи голосового без микрофона симулятора
+        app.launchArguments += ["-l2-fake-mic", "-l2-feature-on=voiceWA", "-l2-feature-on=reactionsV2"]   // next25: панель записи голосового без микрофона симулятора
         if env["L2_ORIENT"] == "landscape" { XCUIDevice.shared.orientation = .landscapeLeft }   // iPad / iPhone в ландшафте
     }
 
