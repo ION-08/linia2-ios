@@ -768,11 +768,13 @@ final class TinodiosUITests: XCTestCase {
     /// «История N» уезжают вверх за шапку: тогда ленту прокручиваем к старым сообщениям, как пользователь.
     /// Само проверяемое поведение (меню, реакции, ответ) не меняется — только сообщение выводится на экран.
     @discardableResult
-    private func revealMessage(_ text: String, timeout: TimeInterval = 20) -> XCUIElement {
+    private func revealMessage(_ text: String, timeout: TimeInterval = 75) -> XCUIElement {
         let m = labelContains(text)
         let end = Date().addingTimeInterval(timeout)
         var drags = 0
-        while Date() < end && drags < 12 {
+        // Каждый шаг с запросами XCUI — 3–5 с; прогон 46543404067: в test36 понадобилось 10 прокруток,
+        // test38/39 не уложились в прежние 20 с (5 прокруток).
+        while Date() < end && drags < 16 {
             let (top, bottom) = feedBounds()
             if m.exists {
                 let f = m.frame
@@ -793,10 +795,10 @@ final class TinodiosUITests: XCTestCase {
         let h = app.frame.height
         guard h > 0, bottom - top > 120 else { sleep(1); return }
         // По левому краю ленты (x = 0.08): там нет своих пузырей; длинное нажатие и свайп-ответ не срабатывают.
-        let a = (top + (bottom - top) * 0.3) / h, b = (top + (bottom - top) * 0.7) / h
+        let a = (top + (bottom - top) * 0.25) / h, b = (top + (bottom - top) * 0.75) / h
         let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: down ? a : b))
         let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: down ? b : a))
-        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: XCUIGestureVelocity(rawValue: 600), thenHoldForDuration: 0.3)
         usleep(600_000)
     }
 
