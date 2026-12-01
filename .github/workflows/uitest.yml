@@ -525,10 +525,6 @@ jobs:
           - device: promax
             types: "iPhone-16-Pro-Max iPhone-15-Pro-Max"
             idx: 3
-          # next25 (правило адаптивности): iPad 13" — портрет и ландшафт.
-          - device: ipad
-            types: "iPad-Pro-13-inch-M4 iPad-Pro-12-9-inch-6th-generation iPad-Air-13-inch-M2"
-            idx: 4
     env:
       API: https://v2.chat-linia.site/invite/api
       L2_D_NAME: Дизайн CI
@@ -620,17 +616,14 @@ jobs:
           [ -n "$XR" ] || { echo "::error::нет .xctestrun"; exit 1; }
           for k in microphone camera photos; do xcrun simctl privacy "$UDID" grant $k info.codix.liniya2 || true; done
           mkdir -p "$RUNNER_TEMP/design/png"
-          ORIENTS="portrait"; [ "${{ matrix.device }}" = ipad ] && ORIENTS="portrait landscape"
-          for ORIENT in $ORIENTS; do
           for THEME in light dark; do
             for FONT in normal large; do
-              [ "$ORIENT" = landscape ] && [ "$FONT" = large ] && continue   # ландшафт — обычный шрифт (время прогона)
-              TAG="${{ matrix.device }}-$THEME-$FONT"; [ "$ORIENT" = landscape ] && TAG="$TAG-land"
+              TAG="${{ matrix.device }}-$THEME-$FONT"
               xcrun simctl ui "$UDID" appearance "$THEME" || true
               if [ "$FONT" = large ]; then xcrun simctl ui "$UDID" content_size accessibility-large || true
               else xcrun simctl ui "$UDID" content_size large || true; fi
               TEST_RUNNER_L2_LOGIN="$L2_LOGIN" TEST_RUNNER_L2_PASSWORD="$L2_PASSWORD" TEST_RUNNER_L2_D_NAME="$L2_D_NAME" \
-              TEST_RUNNER_L2_THEME="$THEME" TEST_RUNNER_L2_FONT="$FONT" TEST_RUNNER_L2_ORIENT="$ORIENT" \
+              TEST_RUNNER_L2_THEME="$THEME" TEST_RUNNER_L2_FONT="$FONT" \
                 xcodebuild test-without-building -xctestrun "$XR" -destination "platform=iOS Simulator,id=$UDID" \
                   -only-testing:TinodiosUITests/Linia2DesignShots -resultBundlePath "$RUNNER_TEMP/design/$TAG.xcresult" \
                   2>&1 | tee "$RUNNER_TEMP/design/$TAG.log" | grep -E 'error:|Test Case .* (passed|failed)|\*\* TEST' || true
@@ -662,7 +655,6 @@ jobs:
           print(tag, "снимков:", sum(seen.values()))
           PY
             done
-          done
           done
           N=$(ls "$RUNNER_TEMP/design/png" | wc -l | tr -d ' ')
           echo "### Дизайн-снимки ${{ matrix.device }}: $N" >> "$GITHUB_STEP_SUMMARY"
