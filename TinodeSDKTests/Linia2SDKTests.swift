@@ -637,5 +637,22 @@ final class Linia2VersionsTests: XCTestCase {
         XCTAssertEqual(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(76)), .high)
         XCTAssertNil(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(200)))
     }
+    // MARK: LINIA2 (1025): вылет 1024 — {meta sub} без topic (MeTopic.routeMetaSub: sub.topic!)
+
+    func testMeSubWithoutTopicDoesNotCrash() throws {
+        // Tinode читает версию из Info.plist (kLibVersion) — без неё (хост без Info) тест не запускаем.
+        guard Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") is String else {
+            throw XCTSkip("нет CFBundleShortVersionString в главном бандле")
+        }
+        let tinode = Tinode(for: "l2-test", authenticateWith: "key")
+        let me = DefaultMeTopic(tinode: tinode)
+        let json = #"{"topic":"me","ts":"2026-12-01T10:00:00.000Z","sub":[{"user":"usrX","deleted":"2026-12-01T09:00:00.000Z"},{"user":"usrY","updated":"2026-12-01T09:00:00.000Z"},{"updated":"2026-12-01T09:00:00.000Z"}]}"#
+        let meta = try Tinode.jsonDecoder.decode(MsgServerMeta.self, from: Data(json.utf8))
+        XCTAssertEqual(meta.sub?.count, 3, "подписки не разобрались — тест ничего не проверил бы")
+        me.routeMeta(meta: meta)   // в 1024 — SIGTRAP (sub.topic!)
+        // Без ts при пустом subsUpdated — тоже без вылета (meta.ts!).
+        let json2 = #"{"topic":"me","sub":[{"user":"usrZ"}]}"#
+        me.routeMeta(meta: try Tinode.jsonDecoder.decode(MsgServerMeta.self, from: Data(json2.utf8)))
+    }
 }
 

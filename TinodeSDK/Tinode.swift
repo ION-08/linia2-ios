@@ -489,17 +489,18 @@ public class Tinode {
         store?.userUpdate(user: userPtr!)
     }
     public func updateUser<DP: Codable, DR: Codable>(sub: Subscription<DP, DR>) {
-        var userPtr: UserProto?
-        let uid = sub.user!
+        // LINIA2 (1025): подписка без user / не разобралась — пропустить (было sub.user! и try! — вылет потока Tinode).
+        guard let uid = sub.user, !uid.isEmpty else { return }
+        let userPtr: UserProto
         if let user = users[uid] {
             _ = (user as? User<DP>)?.merge(from: sub)
             userPtr = user
         } else {
-            let user = try! User<DP>(sub: sub)
+            guard let user = try? User<DP>(sub: sub) else { return }
             users[uid] = user
             userPtr = user
         }
-        store?.userUpdate(user: userPtr!)
+        store?.userUpdate(user: userPtr)
     }
     public func getUser<SP: Codable>(with uid: String) -> User<SP>? {
         if let user = users[uid] {
@@ -633,7 +634,7 @@ public class Tinode {
             listenerNotifier.onMetaMessage(meta: meta)
             try resolveWithPacket(id: meta.id, pkt: serverMsg)
         } else if let data = serverMsg.data {
-            if let t = getTopic(topicName: data.topic!) {
+            if let name = data.topic, let t = getTopic(topicName: name) {
                 t.routeData(data: data)
             }
             listenerNotifier.onDataMessage(data: data)

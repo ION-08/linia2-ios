@@ -309,29 +309,38 @@ open class MeTopic<DP: Codable & Mergeable>: Topic<DP, PrivateType, DP, PrivateT
     }
 
     override internal func routeMetaSub(meta: MsgServerMeta) {
+        // LINIA2 (1025): вылет 1024 (SIGTRAP, 3 вылета владельца, один стек — MeTopic.swift:314): в ответе {meta sub} на
+        // дельту подписок (возврат в приложение → Linia2Unread.syncMe) пришла подписка без topic (удалённый/архивный
+        // собеседник) — `sub.topic!` ронял поток Tinode. Теперь такие записи пропускаются с записью в журнал.
+        guard let tinode = self.tinode else { listener?.onSubsUpdated(); return }
         if let metaSubs = meta.sub as? [Subscription<DP, PrivateType>] {
             for sub in metaSubs {
-                if let topic = tinode!.getTopic(topicName: sub.topic!) {
+                guard let name = sub.topic, !name.isEmpty else {
+                    Tinode.log.error("ME.routeMetaSub - subscription without topic (user %@), skipped", sub.user ?? "-")
+                    Tinode.linia2Event?("me-sub-no-topic", ["user": sub.user ?? "", "deleted": sub.deleted != nil ? 1 : 0])
+                    continue
+                }
+                if let topic = tinode.getTopic(topicName: name) {
                     if sub.deleted != nil {
                         if topic.deleted {
                             topic.expunge(hard: true)
-                            tinode!.stopTrackingTopic(topicName: sub.topic!)
+                            tinode.stopTrackingTopic(topicName: name)
                         } else {
                             topic.expunge(hard: false)
                         }
                     } else {
-                        if let t = topic as? DefaultTopic {
-                            t.update(sub: sub as! Subscription<TheCard, PrivateType>)
-                        } else if let t = topic as? DefaultMeTopic {
-                            t.update(sub: sub as! Subscription<TheCard, PrivateType>)
+                        if let t = topic as? DefaultTopic, let s = sub as? Subscription<TheCard, PrivateType> {
+                            t.update(sub: s)
+                        } else if let t = topic as? DefaultMeTopic, let s = sub as? Subscription<TheCard, PrivateType> {
+                            t.update(sub: s)
                         } else {
+                            // LINIA2 (1025): было assert(false) — только журнал.
                             Tinode.log.fault("ME.routeMetaSub - failed to update topic %@", String(describing: topic))
-                            assert(false)
                         }
                     }
                 } else if sub.deleted == nil {
                     // This is a new topic. Register it and write to DB.
-                    let topic = tinode!.newTopic(sub: sub)
+                    let topic = tinode.newTopic(sub: sub)
                     topic.persist()
                 }
                 listener?.onMetaSub(sub: sub)
