@@ -806,6 +806,8 @@ enum Linia2CallFlags {
     static var audioWatchdog: Bool { f("callAudioWatchdog", true) }
     static var badRttMs: Double { max(100, n("callBadNetRttMs") ?? 400) }
     static var badLossPct: Double { max(1, n("callBadNetLossPct") ?? 5) }
+    /// Окно оценки потерь (с); «Плохая связь» — если плохо 2 окна подряд.
+    static var badWindowSec: TimeInterval { min(15, max(2, n("callBadNetWindowSec") ?? 5)) }
     /// Секунды от «Принять»/«accepted» до «Не удалось соединиться» (в автотестах — 40, кроме -l2-test-no-media).
     static var connectFailSeconds: TimeInterval {
         if Linia2TestHook.enabled && !Linia2TestHook.noMedia { return 40 }

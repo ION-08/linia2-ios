@@ -1778,6 +1778,9 @@ class CallViewController: UIViewController {
     var l2PeerBadUntil: Date?
     var l2LossWin = Linia2LossWindow()
     var l2PoorUntil: Date?
+    var l2BadSince: Date?
+    var l2SelPair = ""
+    var l2PairChangedAt: Date?
     var l2Video = Linia2VideoAdapter()
     var l2GoodSince: Date?
     var l2BeepAt = Date.distantPast
@@ -3646,7 +3649,8 @@ extension CallViewController {
             var fraction: Double = 0
             var audioRx: Double = 0, audioTx: Double = 0
             var aLost: Double = 0, aRecv: Double = 0
-            for (_, st) in report.statistics {
+            var selPair = ""
+            for (sid, st) in report.statistics {
                 let v = st.values
                 let kind = (v["kind"] as? String) ?? (v["mediaType"] as? String) ?? ""
                 if st.type == "inbound-rtp", kind == "audio" { audioRx += (v["bytesReceived"] as? NSNumber)?.doubleValue ?? 0 }
@@ -3660,6 +3664,7 @@ extension CallViewController {
                     if (v["state"] as? String) == "succeeded", (v["nominated"] as? NSNumber)?.boolValue ?? true,
                        let r = (v["currentRoundTripTime"] as? NSNumber)?.doubleValue {
                         rtt = max(rtt, r)
+                        if (v["nominated"] as? NSNumber)?.boolValue == true { selPair = sid }
                     }
                 case "inbound-rtp":
                     lost += (v["packetsLost"] as? NSNumber)?.doubleValue ?? 0
@@ -3685,11 +3690,24 @@ extension CallViewController {
                 var poor = loss > 0.10 || rtt > 0.8
                 if Linia2CallFlags.timerOnMedia || Linia2CallFlags.videoAdaptive {
                     // LINIA2 (1025): «Плохая связь» — RTT > callBadNetRttMs (400) или потери входящего аудио > 5 % за 5 с.
+                    // LINIA2 (1025, диагностика владельца 01.12 14:07): потери 18 % только в первые 5 с — при смене пары
+                    // host→relay (connected+5 с), RTT 33–65 мс. Поэтому: первые 8 с после connected и 3 с после смены
+                    // выбранной пары не оцениваем (и окно потерь начинаем заново); «плохо» — только если держится 2 окна подряд (≥ 5 с между первым и текущим плохим замером).
+                    let now = Date()
+                    if !selPair.isEmpty && selPair != self.l2SelPair {
+                        if !self.l2SelPair.isEmpty { self.l2PairChangedAt = now; self.diag?.add(["type": "pair-change"]) }
+                        self.l2SelPair = selPair
+                        self.l2LossWin = Linia2LossWindow()
+                    }
                     let aLoss = self.l2LossWin.add(lost: aLost, received: aRecv)
-                    poor = Linia2NetQuality.isBad(rttMs: rtt * 1000, loss: aLoss, rttLimitMs: Linia2CallFlags.badRttMs,
-                                                  lossLimit: Linia2CallFlags.badLossPct / 100)
-                    if poor { self.l2PoorUntil = Date().addingTimeInterval(3) }
-                    self.l2AdaptMedia(rttMs: rtt * 1000, loss: aLoss)
+                    let settling = (self.connectedAt.map { now.timeIntervalSince($0) < 8 } ?? true)
+                        || (self.l2PairChangedAt.map { now.timeIntervalSince($0) < 3 } ?? false)
+                    let badNow = !settling && Linia2NetQuality.isBad(rttMs: rtt * 1000, loss: aLoss, rttLimitMs: Linia2CallFlags.badRttMs,
+                                                                     lossLimit: Linia2CallFlags.badLossPct / 100)
+                    if badNow { if self.l2BadSince == nil { self.l2BadSince = now } } else { self.l2BadSince = nil }
+                    poor = self.l2BadSince.map { now.timeIntervalSince($0) >= Linia2CallFlags.badWindowSec } ?? false
+                    if poor { self.l2PoorUntil = now.addingTimeInterval(3) }
+                    if !settling { self.l2AdaptMedia(rttMs: rtt * 1000, loss: aLoss) }
                     if !Linia2CallFlags.videoAdaptive { self.webRTCClient.linia2AdaptVideo(rtt: rtt) } else if rtt > 0 { self.webRTCClient.linia2LastRtt = rtt }
                 } else {
                     self.webRTCClient.linia2AdaptVideo(rtt: rtt)
