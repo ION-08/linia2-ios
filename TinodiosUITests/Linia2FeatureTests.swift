@@ -106,7 +106,14 @@ final class L2PeerClient {
 
     func fetchLatest(_ topic: String) {
         datas.removeAll()
-        request("get", ["topic": topic, "what": "data", "data": ["limit": 30]])
+        let q: [String: Any] = ["topic": topic, "what": "data", "data": ["limit": 30]]
+        // Пока тест ждёт приложение (вход, PIN, открытие чата — бывает > 60 с), простаивающий WebSocket
+        // закрывается («Socket is not connected», код 57) и {get} молча не уходит: тест видел «0 из 2 фото»,
+        // хотя фото дошли до сервера (✓ в чате). Одно переподключение (вход + подписка) и повтор.
+        if request("get", q) == nil, reconnect() {
+            datas.removeAll()
+            request("get", q)
+        }
     }
 
     func noteRead(_ topic: String, seq: Int) {
@@ -319,7 +326,11 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     /// Системный запрос доступа к фото (если CI не выдал доступ заранее через simctl privacy).
     private func allowPhotoAccess() {
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        guard sb.alerts.firstMatch.waitForExistence(timeout: 5) else { return }
+        // На холодной медиатеке окно появляется через 5–8 с (приложение ждёт его до 8 с — expectSystemPrompt(8));
+        // ждём либо окно, либо уже открытую сетку фото (доступ выдан заранее — окна не будет).
+        let end = Date().addingTimeInterval(12)
+        while Date() < end && !sb.alerts.firstMatch.exists && !any("l2.attach.check.0").exists { usleep(300_000) }
+        guard sb.alerts.firstMatch.exists else { return }
         let full = sb.alerts.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
         if full.exists { full.tap() } else { screenshot("photo-alert-unknown") }
     }
@@ -333,7 +344,9 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         openPeerChat()
         // Первый тест класса после нового входа: чат иногда открывается пустым («Сообщений пока нет») и отправка
         // из него не уходит (так же падала первая попытка testP1) — ждём историю, иначе открываем чат заново.
-        let hist = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'История'")).firstMatch
+        // Признак загруженной переписки — любая ячейка ленты (сообщения «История N» к этому тесту уже
+        // уехали вверх за шапку: test25c и др. добавляют свои, — их на экране может не быть).
+        let hist = app.cells.firstMatch
         if !hist.waitForExistence(timeout: 15) {
             any("l2.chat.back").tap()
             sleep(1)

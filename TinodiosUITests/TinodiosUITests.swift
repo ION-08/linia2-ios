@@ -722,7 +722,7 @@ final class TinodiosUITests: XCTestCase {
 
     func test27_ReportMessage() {
         openPeerChat()
-        let msg = wait(labelContains("История 2"), "сообщение собеседника")
+        let msg = revealMessage("История 2")
         msg.press(forDuration: 1.2)
         sleep(1)
         screenshot("message-menu")
@@ -752,11 +752,71 @@ final class TinodiosUITests: XCTestCase {
 
     // MARK: - 7б. Как в Telegram: меню, реакции, ответ, шапка, единый фон
 
+    /// Видимая часть ленты: между плавающей шапкой и строкой ввода.
+    private func feedBounds() -> (top: CGFloat, bottom: CGFloat) {
+        var top: CGFloat = 0
+        for e in [app.navigationBars.firstMatch, any("l2.chat.back"), any("l2.chat.title")] where e.exists {
+            top = max(top, e.frame.maxY)
+        }
+        let input = chatInput()
+        let bottom = input.exists ? input.frame.minY : app.frame.maxY
+        return (top, bottom)
+    }
+
+    /// Сообщение с текстом — целиком в видимой части ленты (не под шапкой и не под строкой ввода).
+    /// Переписка CI копится по ходу прогона (test25c — 12 сообщений «Лента…», ответы, звонки), и сообщения
+    /// «История N» уезжают вверх за шапку: тогда ленту прокручиваем к старым сообщениям, как пользователь.
+    /// Само проверяемое поведение (меню, реакции, ответ) не меняется — только сообщение выводится на экран.
+    @discardableResult
+    private func revealMessage(_ text: String, timeout: TimeInterval = 75) -> XCUIElement {
+        let m = labelContains(text)
+        let end = Date().addingTimeInterval(timeout)
+        var drags = 0
+        // Каждый шаг с запросами XCUI — 3–5 с; прогон 46543404067: в test36 понадобилось 10 прокруток,
+        // test38/39 не уложились в прежние 20 с (5 прокруток).
+        while Date() < end && drags < 16 {
+            let (top, bottom) = feedBounds()
+            if m.exists {
+                let f = m.frame
+                if f.minY >= top + 2 && f.maxY <= bottom - 2 { return m }
+                // Ниже ленты (под строкой ввода) — тянем вверх, выше (под шапкой) — вниз.
+                dragFeed(down: f.minY < top + 2, top: top, bottom: bottom)
+            } else {
+                // Ячейки нет в дереве: она выше видимой части (история старше) — прокрутка к старым.
+                dragFeed(down: true, top: top, bottom: bottom)
+            }
+            drags += 1
+        }
+        return wait(m, "сообщение «\(text)»", timeout: 1)
+    }
+
+    /// Короткая прокрутка ленты с остановкой в конце (без инерции — сообщение не проскакивает).
+    private func dragFeed(down: Bool, top: CGFloat, bottom: CGFloat) {
+        let h = app.frame.height
+        guard h > 0, bottom - top > 120 else { sleep(1); return }
+        // По левому краю ленты (x = 0.08): там нет своих пузырей; длинное нажатие и свайп-ответ не срабатывают.
+        let a = (top + (bottom - top) * 0.25) / h, b = (top + (bottom - top) * 0.75) / h
+        let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: down ? a : b))
+        let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: down ? b : a))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: XCUIGestureVelocity(rawValue: 600), thenHoldForDuration: 0.3)
+        usleep(600_000)
+    }
+
     private func longPressMessage(_ text: String) {
-        let m = wait(labelContains(text), "сообщение «\(text)»")
+        let m = revealMessage(text)
         m.press(forDuration: 1.0)
         wait(any("l2.menu"), "меню сообщения", timeout: 5)
         sleep(1)
+    }
+
+    /// Пилюля реакции под сообщением (сообщение при необходимости выводится на экран).
+    private func waitReaction(_ chip: XCUIElement, on text: String, timeout: TimeInterval = 15) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if chip.waitForExistence(timeout: 2) { return true }
+            revealMessage(text, timeout: 5)
+        }
+        return chip.exists
     }
 
     private func closeMenu() {
@@ -806,7 +866,7 @@ final class TinodiosUITests: XCTestCase {
         longPressMessage("История 1")
         any("l2.react.🔥").tap()
         let chip = any("l2.reaction.🔥")
-        XCTAssertTrue(chip.waitForExistence(timeout: 15), "реакция не появилась под сообщением")
+        XCTAssertTrue(waitReaction(chip, on: "История 1"), "реакция не появилась под сообщением")
         XCTAssertTrue(chip.label.contains("моя"), "своя реакция не подсвечена")
         screenshot("reaction-on")
         // Повторное нажатие на пилюлю снимает реакцию.
@@ -832,7 +892,8 @@ final class TinodiosUITests: XCTestCase {
         sleep(1)
         wait(any("l2.emoji.🚀"), "эмодзи 🚀 в поиске").tap()
         let chip = any("l2.reaction.🚀")
-        XCTAssertTrue(chip.waitForExistence(timeout: 15), "реакция из полного списка не появилась")
+        // Реакция — под «История 2»; после закрытия списка эмодзи сообщение может быть выше видимой части ленты.
+        XCTAssertTrue(waitReaction(chip, on: "История 2"), "реакция из полного списка не появилась")
         screenshot("reaction-from-list")
         chip.tap()   // снять
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: chip)
@@ -871,7 +932,7 @@ final class TinodiosUITests: XCTestCase {
 
     func test34_SwipeToReply() {
         openPeerChat()
-        let m = wait(labelContains("История 2"), "сообщение «История 2»")
+        let m = revealMessage("История 2")   // свайп — по самому пузырю, а не по шапке над ним
         let from = m.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
         from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 160, dy: 0)))
         sleep(1)
@@ -940,7 +1001,7 @@ final class TinodiosUITests: XCTestCase {
 
     func test36_EmptyConfig() {
         openPeerChat(config: "{}")
-        XCTAssertTrue(labelContains("История").exists, "с пустым конфигом не видна история")
+        XCTAssertTrue(revealMessage("История 1").exists, "с пустым конфигом не видна история")
         longPressMessage("История 1")
         XCTAssertTrue(any("l2.react.👍").exists, "с пустым конфигом нет встроенных реакций")
         XCTAssertTrue(any("l2.menu.reply").exists, "с пустым конфигом нет «Ответить»")
