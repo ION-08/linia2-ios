@@ -150,6 +150,26 @@ jobs:
             && echo "dSYM загружены в Crashlytics" >> "$GITHUB_STEP_SUMMARY" \
             || echo "::warning::Не удалось загрузить dSYM в Crashlytics"
 
+      - name: dSYM → архив для символизации
+        # Для разбора MetricKit-отчётов (call_diag mx-crash) на сервере: llvm-symbolizer по UUID + смещению.
+        run: |
+          DSYMS="$RUNNER_TEMP/Linia2.xcarchive/dSYMs"
+          [ -d "$DSYMS" ] || { echo "::warning::dSYM в архиве не найдены"; exit 0; }
+          BN=$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$RUNNER_TEMP/Linia2.xcarchive/Info.plist" 2>/dev/null || echo unknown)
+          echo "LINIA2_DSYM_BUILD=$BN" >> "$GITHUB_ENV"
+          for d in "$DSYMS"/*.dSYM; do dwarfdump --uuid "$d" || true; done | tee "$RUNNER_TEMP/dsym-uuids.txt"
+          (cd "$RUNNER_TEMP/Linia2.xcarchive" && zip -qry "$RUNNER_TEMP/dSYMs-$BN.zip" dSYMs) && cp "$RUNNER_TEMP/dsym-uuids.txt" "$RUNNER_TEMP/dSYMs-$BN-uuids.txt"
+
+      - name: dSYM → артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: dSYMs-${{ env.LINIA2_DSYM_BUILD }}
+          path: |
+            ${{ runner.temp }}/dSYMs-*.zip
+            ${{ runner.temp }}/dSYMs-*-uuids.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
       - name: Пробный прогон — остановка перед загрузкой
         if: ${{ inputs.dry_run }}
         run: |
