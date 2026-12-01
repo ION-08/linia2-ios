@@ -741,8 +741,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
 
     /// reactionsV2=false (старое поведение): своя реакция снимается повторным нажатием на пилюлю и повторным выбором в меню.
     func testR3_ReactionToggleLegacyV2Off() {
-        app.launchEnvironment["L2_CONFIG_OVERRIDE"] = "{\"features\": {\"reactionsV2\": false}}"
-        defer { app.launchEnvironment["L2_CONFIG_OVERRIDE"] = nil }
+        app.launchArguments.append("-l2-feature-off=reactionsV2")   // старое поведение при любом app-config сервера
         openPeerChat()
         let text = "Реакция-old " + Self.stamp + "-" + String(Int.random(in: 100...999))
         send(text)
