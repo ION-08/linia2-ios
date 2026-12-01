@@ -742,8 +742,24 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     /// reactionsV2=false (старое поведение): своя реакция снимается повторным нажатием на пилюлю и повторным выбором в меню.
     func testR0_ReactionToggleLegacyV2Off() throws {
         app.launchArguments.append("-l2-feature-off=reactionsV2")   // старое поведение при любом app-config сервера
+        legacyReactionFlow("Реакция-old ")
+    }
+
+    /// То же после открытия чата по уведомлению с 37 новыми сообщениями (testR2): в прогонах 3–4 здесь пилюля не появлялась.
+    func testR3_ReactionAfterPushLegacy() throws {
+        app.launchArguments.append("-l2-feature-off=reactionsV2")
+        legacyReactionFlow("Реакция-old2 ")
+    }
+
+    /// То же при reactionsV2=true после testR2.
+    func testR4_ReactionAfterPushV2() throws {
+        forceNext25()
+        legacyReactionFlow("Реакция-v2b ", v2: true)
+    }
+
+    private func legacyReactionFlow(_ prefix: String, v2: Bool = false) {
         openPeerChat()
-        let text = "Реакция-old " + Self.stamp + "-" + String(Int.random(in: 100...999))
+        let text = prefix + Self.stamp + "-" + String(Int.random(in: 100...999))
         send(text)
         sleep(2)
         let e = "🤝"
@@ -752,7 +768,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         func pickInMenu() {
             labelContains(text).press(forDuration: 1.0)
             wait(any("l2.menu"), "меню сообщения", timeout: 5)
-            XCTAssertFalse(any("l2.menu.unreact").exists, "при reactionsV2=false в меню не должно быть «Снять реакцию»")
+            if !v2 { XCTAssertFalse(any("l2.menu.unreact").exists, "при reactionsV2=false в меню не должно быть «Снять реакцию»") }
             wait(any("l2.react.\(e)"), "реакция \(e) в меню", timeout: 5).tap()
         }
         func gone(_ what: String) {
@@ -774,13 +790,13 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
             return
         }
         chip.tap()
-        gone("повторное нажатие на свою пилюлю не сняло реакцию (reactionsV2=false)")
+        gone("повторное нажатие на свою пилюлю не сняло реакцию")
         pickInMenu()
         wait(chip, "пилюля \(e) снова", timeout: 15)
         sleep(2)
         pickInMenu()   // та же реакция в меню — снять
-        gone("повторный выбор своей реакции в меню не снял её (reactionsV2=false)")
-        screenshot("reaction-legacy-off")
+        gone("повторный выбор своей реакции в меню не снял её")
+        screenshot("reaction-flow")
     }
 
     /// Нажатие на уведомление — чат открывается ровно на сообщении seq (не на первом непрочитанном / за день);

@@ -205,6 +205,13 @@ extension MessageViewController {
         topic.publish(content: Drafty(content: emoji), withExtraHeaders: head).then(
             onSuccess: { [weak self] _ in
                 DispatchQueue.main.async { self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false) }
+                // Сервер подтвердил: ещё раз перечитать ленту и перерисовать (пилюля на своём свежем сообщении
+                // не должна зависеть от того, успела ли лента обновиться в первый раз).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                    self?.interactor?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+                    self?.collectionView?.collectionViewLayout.invalidateLayout()
+                    self?.collectionView?.reloadData()
+                }
                 return nil
             },
             onFailure: { err in
