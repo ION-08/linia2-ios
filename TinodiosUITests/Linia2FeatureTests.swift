@@ -740,10 +740,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     }
 
     /// reactionsV2=false (старое поведение): своя реакция снимается повторным нажатием на пилюлю и повторным выбором в меню.
-    func testR3_ReactionToggleLegacyV2Off() throws {
-        // Прогоны 3–4 (01.12): при reactionsV2=off пилюля на СВОЁМ только что отправленном сообщении в тесте не появлялась
-        // (на чужом — test32 — снятие повторным нажатием работает). Не разобрано — тест отключён до разбора.
-        throw XCTSkip("testR3 временно отключён: разобрать реакцию на своём сообщении при reactionsV2=false")
+    func testR0_ReactionToggleLegacyV2Off() throws {
         app.launchArguments.append("-l2-feature-off=reactionsV2")   // старое поведение при любом app-config сервера
         openPeerChat()
         let text = "Реакция-old " + Self.stamp + "-" + String(Int.random(in: 100...999))
@@ -764,7 +761,18 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
             XCTAssertFalse(chip.exists, what)
         }
         pickInMenu()
-        wait(chip, "пилюля \(e) (старое поведение)", timeout: 15)
+        if !chip.waitForExistence(timeout: 15) {
+            // Разбор: реакция не дошла или лента не перерисовалась? Переоткрыть чат и посмотреть снова.
+            screenshot("legacy-no-chip")
+            any("l2.chat.back").tap(); sleep(1)
+            openChat(with: peerName)
+            let again = app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+                .descendants(matching: .any)["l2.reaction.\(e)"].firstMatch
+            XCTFail(again.waitForExistence(timeout: 10)
+                    ? "реакция ушла, но пилюля появилась только после повторного открытия чата (не перерисовалась)"
+                    : "реакция не появилась и после повторного открытия чата (не отправилась / не дошла)")
+            return
+        }
         chip.tap()
         gone("повторное нажатие на свою пилюлю не сняло реакцию (reactionsV2=false)")
         pickInMenu()
