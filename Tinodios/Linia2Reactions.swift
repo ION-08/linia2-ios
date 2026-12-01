@@ -25,6 +25,11 @@ extension MessageViewController {
     /// LINIA2 (next25): реакции v2 — снятие повторным нажатием и через меню, без ложных срабатываний при прокрутке,
     /// анимация; открытие чата по уведомлению на сообщении; голосовые не играют сами при открытии.
     static var l2ReactionsV2: Bool { Linia2Config.shared.feature("reactionsV2", default: true) }
+    /// reactionsV2: шрифт пилюли растёт с Dynamic Type (не больше 22 pt), отступ под сообщением — по высоте пилюли.
+    static var l2ChipFont: UIFont {
+        guard l2ReactionsV2 else { return .systemFont(ofSize: 15, weight: .semibold) }
+        return UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 22)
+    }
 
     /// Первый ряд реакций (reactions.primary; старое reactions.emoji — тоже первый ряд).
     static var l2PrimaryReactions: [String] { Linia2Config.shared.reactionList("primary") ?? Linia2Config.shared.reactionEmoji ?? kL2PrimaryReactions }
@@ -77,7 +82,8 @@ extension MessageViewController {
 
     /// Дополнительный отступ под сообщением с реакциями.
     func linia2ReactionSpacing(for seq: Int) -> CGFloat {
-        (linia2Reactions[seq]?.isEmpty ?? true) || !Linia2Config.shared.feature("reactions") ? 0 : 30
+        (linia2Reactions[seq]?.isEmpty ?? true) || !Linia2Config.shared.feature("reactions") ? 0
+            : (Self.l2ReactionsV2 ? max(30, (Self.l2ChipFont.lineHeight + 6 + 4).rounded(.up)) : 30)
     }
 
     /// Пилюли «эмодзи + счётчик» под пузырём; своя — мятная; нажатие ставит/снимает.
@@ -100,7 +106,7 @@ extension MessageViewController {
             let my = mineSet.contains(emoji)
             let b: UIButton = v2 ? Linia2ReactionChip(type: .custom) : UIButton(type: .custom)
             b.setTitle(users.count > 1 ? "\(emoji) \(users.count)" : emoji, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+            b.titleLabel?.font = Self.l2ChipFont
             b.setTitleColor(my ? L2.onAccent : L2.textPrimary, for: .normal)
             b.backgroundColor = my ? L2.hex(Linia2Config.shared.color("accent") ?? 0x7EE0C3) : L2.surface2
             b.layer.cornerRadius = 13
@@ -135,7 +141,11 @@ extension MessageViewController {
         row.accessibilityLabel = "Реакции: " + sorted.map { "\($0.key) \($0.value.count)" }.joined(separator: ", ")
         let size = row.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
         let c = cell.containerView.frame
-        let x = isFromCurrentSender(message: message) ? max(4, c.maxX - size.width - 4) : c.minX + 4
+        var x = isFromCurrentSender(message: message) ? max(4, c.maxX - size.width - 4) : c.minX + 4
+        if v2 {   // узкий экран / крупный шрифт: ряд пилюль не вылезает за край ленты
+            let limit = cell.contentView.bounds.width - 4
+            if x + size.width > limit { x = max(4, limit - size.width) }
+        }
         row.frame = CGRect(x: x, y: c.maxY + 2, width: size.width, height: max(26, size.height))
         cell.contentView.addSubview(row)
     }

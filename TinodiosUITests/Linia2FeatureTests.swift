@@ -732,6 +732,40 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         if chip.isHittable { chip.tap(); gone("реакция не снялась в конце") }
     }
 
+    /// reactionsV2=false (старое поведение): своя реакция снимается повторным нажатием на пилюлю и повторным выбором в меню.
+    func testR3_ReactionToggleLegacyV2Off() {
+        app.launchEnvironment["L2_CONFIG_OVERRIDE"] = "{\"features\": {\"reactionsV2\": false}}"
+        defer { app.launchEnvironment["L2_CONFIG_OVERRIDE"] = nil }
+        openPeerChat()
+        let text = "Реакция-old " + Self.stamp + "-" + String(Int.random(in: 100...999))
+        send(text)
+        sleep(2)
+        let e = "🤝"
+        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        let chip = cell.descendants(matching: .any)["l2.reaction.\(e)"].firstMatch
+        func pickInMenu() {
+            labelContains(text).press(forDuration: 1.0)
+            wait(any("l2.menu"), "меню сообщения", timeout: 5)
+            XCTAssertFalse(any("l2.menu.unreact").exists, "при reactionsV2=false в меню не должно быть «Снять реакцию»")
+            wait(any("l2.react.\(e)"), "реакция \(e) в меню", timeout: 5).tap()
+        }
+        func gone(_ what: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: chip)
+            waitForExpectations(timeout: 15)
+            XCTAssertFalse(chip.exists, what)
+        }
+        pickInMenu()
+        wait(chip, "пилюля \(e) (старое поведение)", timeout: 15)
+        chip.tap()
+        gone("повторное нажатие на свою пилюлю не сняло реакцию (reactionsV2=false)")
+        pickInMenu()
+        wait(chip, "пилюля \(e) снова", timeout: 15)
+        sleep(2)
+        pickInMenu()   // та же реакция в меню — снять
+        gone("повторный выбор своей реакции в меню не снял её (reactionsV2=false)")
+        screenshot("reaction-legacy-off")
+    }
+
     /// Нажатие на уведомление — чат открывается ровно на сообщении seq (не на первом непрочитанном / за день);
     /// голосовое из уведомления само не играет.
     func testR2_PushOpensOnExactMessage() throws {
