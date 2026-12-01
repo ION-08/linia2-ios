@@ -359,6 +359,7 @@ class MessageViewController: UIViewController {
     }
     @objc
     func appGoingInactive() {
+        Linia2LaunchLog.shared.step("chat-leave", ["topic": L2Log.topicKind(topicName ?? ""), "att": (topic?.attached ?? false) ? 1 : 0])
         self.interactor?.cleanup()
         self.interactor?.leaveTopic()
     }

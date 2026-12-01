@@ -1303,8 +1303,12 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
     }
     @discardableResult
     public func leave(unsub: Bool? = false) -> PromisedReply<ServerMessage> {
+        // LINIA2 (1025): Tinode уже заменён/освобождён (выход, смена транспорта) — без вылета на force unwrap.
+        guard let tinode = tinode else {
+            return PromisedReply(error: TinodeError.notConnected("Leaving topic: Tinode is gone."))
+        }
         if attached {
-            return tinode!.leave(topic: name, unsub: unsub)
+            return tinode.leave(topic: name, unsub: unsub)
                 .thenApply({ [weak self] msg in
                         guard let s = self else {
                             throw TinodeError.invalidState("Topic.self not available in result handler")
@@ -1320,7 +1324,7 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
         if !(unsub ?? false) {
             return PromisedReply(value: ServerMessage())
         }
-        if tinode!.isConnected {
+        if tinode.isConnected {
             return PromisedReply(error:
                 TinodeError.notSubscribed("Can't leave topic that I'm not subscribed to \(name)"))
         }

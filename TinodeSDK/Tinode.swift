@@ -362,7 +362,20 @@ public class Tinode {
     private var autoLogin: Bool = false
     private var loginInProgress: Bool = false
     // Queue to execute state-mutating operations on.
-    private let operationsQueue = DispatchQueue(label: "co.tinode.operations")
+    private let operationsQueue: DispatchQueue = {
+        let q = DispatchQueue(label: "co.tinode.operations")
+        q.setSpecific(key: Tinode.linia2OpsKey, value: 1)
+        return q
+    }()
+    /// LINIA2 (1025): метка очереди операций — для повторного входа (см. linia2OpsSync).
+    private static let linia2OpsKey = DispatchSpecificKey<Int>()
+    /// LINIA2 (1025): вылет 1024 (SIGTRAP в фоновом потоке при уходе в фон из чата): operationsQueue.sync с ЭТОЙ ЖЕ очереди
+    /// (закрытие транспорта синхронно вызывает обработчики Tinode, а они снова — operationsQueue.sync) = dispatch_sync на
+    /// свою очередь = ловушка libdispatch. Уже на очереди — выполнить сразу, иначе — sync.
+    private func linia2OpsSync<T>(_ block: () throws -> T) rethrows -> T {
+        if DispatchQueue.getSpecific(key: Tinode.linia2OpsKey) != nil { return try block() }
+        return try operationsQueue.sync(execute: block)
+    }
     /// LINIA2: события соединения для «чёрного ящика» запуска приложения (открытие/закрытие сокета, причины).
     public static var linia2Event: ((String, [String: Any]) -> Void)?
 
@@ -1056,7 +1069,7 @@ public class Tinode {
     /// LINIA2_FAILOVER: сменить адрес сервера на лету (тот же сервер под другим доменом).
     /// Вход по токену сохраняется — после подключения клиент войдёт заново автоматически.
     public func linia2SwitchHost(to host: String) {
-        let changed: Bool = operationsQueue.sync {
+        let changed: Bool = linia2OpsSync {
             guard host != hostName else { return false }
             // LINIA2 (сборка 1011, iPhone 17, чистая установка: смена адреса через 4 с после входа по живому
             // сокету и цикл): при открытом или авторизованном соединении адрес не меняем никогда.
@@ -1092,7 +1105,7 @@ public class Tinode {
 
     /// LINIA2 (1019): маршрут открыт, но не работает (вход не проходит) — следующий маршрут.
     public func linia2AbandonRoute(why: String) {
-        let c: Connection? = operationsQueue.sync { connection }
+        let c: Connection? = linia2OpsSync { connection }
         c?.linia2AbandonRoute(why)
     }
 
@@ -1100,14 +1113,14 @@ public class Tinode {
     /// закрывается и открывается заново (вход по токену — автоматически).
     public func linia2ReturnToFirstRoute() {
         let routes = Tinode.linia2RoutesProvider?() ?? []
-        operationsQueue.sync {
+        linia2OpsSync {
             connection?.linia2SetRoutes(routes)
             connection?.linia2SelectRoute(0)
         }
         Tinode.linia2Event?("route-return", ["route": routes.first?.id ?? ""])
         // LINIA2 (next24): закрытие «нами» Connection не передаёт в Tinode (linia2ClientCancelReason) — без явного сброса
         // Tinode оставался «вошедшим» и на новом транспорте не входил заново (сессия без входа, звонок не уходил).
-        if isConnectionAuthenticated || (operationsQueue.sync { connection?.isConnected ?? false }) {
+        if isConnectionAuthenticated || (linia2OpsSync { connection?.isConnected ?? false }) {
             handleDisconnect(isServerOriginated: false, code: .goingAway, reason: Tinode.linia2ClientCancelReason)
         }
         _ = reconnectNow(interactively: true, reset: true)
@@ -1116,19 +1129,19 @@ public class Tinode {
     /// LINIA2 (только автотесты, -l2-uitest): эмуляция обрыва сети на `seconds` с — веб-сокет закрывается,
     /// повторное подключение запрещено до срока, затем — сразу переподключение (вход — как обычно, autoLogin).
     public func linia2SimulateOutage(seconds: TimeInterval) {
-        operationsQueue.sync {
+        linia2OpsSync {
             connection?.linia2BlockedUntil = Date().addingTimeInterval(seconds)
             connection?.linia2DropSocket()
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds + 0.1) { [weak self] in
             guard let self = self else { return }
-            self.operationsQueue.sync { self.connection?.linia2BlockedUntil = nil }
+            self.linia2OpsSync { self.connection?.linia2BlockedUntil = nil }
             _ = self.reconnectNow(interactively: true, reset: false)
         }
     }
 
     public func disconnect() {
-        operationsQueue.sync {
+        linia2OpsSync {
             // Remove auto-login data.
             setAutoLogin(using: nil, authenticateWith: nil)
             connection?.disconnect()
@@ -1281,7 +1294,7 @@ public class Tinode {
 
     @discardableResult
     public func connect(to hostName: String, useTLS: Bool, inBackground bkg: Bool) throws -> PromisedReply<ServerMessage>? {
-        try operationsQueue.sync {
+        try linia2OpsSync {
             return try connectThreadUnsafe(to: hostName, useTLS: useTLS, inBackground: bkg)
         }
     }
@@ -1359,7 +1372,7 @@ public class Tinode {
     /// Сокета нет / не открыт — обычная мгновенная попытка.
     public func linia2NetworkChanged(pingTimeout: TimeInterval = 5) {
         // LINIA2 (hotfix 1014): состояние соединения читается только на operationsQueue (гонка с connect → вылет).
-        let conn: Connection? = operationsQueue.sync { (connection?.isConnected ?? false) ? connection : nil }
+        let conn: Connection? = linia2OpsSync { (connection?.isConnected ?? false) ? connection : nil }
         guard let c = conn else {
             linia2ResumeNow(reason: "network")
             return
@@ -1384,14 +1397,14 @@ public class Tinode {
 
     /// LINIA2 (hotfix 1014): соединение открыто — проверка на operationsQueue (безопасно с любого потока).
     public var linia2IsConnectedSafe: Bool {
-        operationsQueue.sync { connection?.isConnected ?? false }
+        linia2OpsSync { connection?.isConnected ?? false }
     }
     private var linia2LastPathReset = Date()
 
     /// LINIA2: автопереподключение было отложено (фон) или соединения нет — подключиться сейчас.
     /// Вызывается при возврате в приложение и при смене сети.
     public func linia2ResumeNow(reason: String) {
-        let need: Bool = operationsQueue.sync { connection == nil || !(connection!.isConnected) }
+        let need: Bool = linia2OpsSync { connection == nil || !(connection!.isConnected) }
         guard need else { return }
         Tinode.linia2Event?("reconnect-resume", ["why": reason])
         _ = reconnectNow(interactively: true, reset: false)
@@ -1399,7 +1412,7 @@ public class Tinode {
 
     @discardableResult
     public func reconnectNow(interactively: Bool, reset: Bool) -> Bool {
-        operationsQueue.sync {
+        linia2OpsSync {
             var reconnectInteractive = interactively
             if connection == nil {
                 do {
@@ -1447,7 +1460,7 @@ public class Tinode {
      */
     @discardableResult
     public func setDeviceToken(token: String) -> PromisedReply<ServerMessage> {
-        operationsQueue.sync {
+        linia2OpsSync {
             guard token != deviceToken else {
                 return PromisedReply<ServerMessage>(value: ServerMessage())
             }
