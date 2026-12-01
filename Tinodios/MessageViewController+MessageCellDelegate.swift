@@ -402,6 +402,7 @@ extension MessageViewController: MessageCellDelegate {
         let duration = entity.data?["duration"]?.asInt() ?? 0
         let bits = entity.data?["val"]?.asData()
         let ref = entity.data?["ref"]?.asString()
+        linia2VoiceUserChain = true   // явное нажатие (или автопереход от него) — «следующее само» разрешено
         cell.toggleAudioPlay(url: ref, data: bits, duration: duration, key: key!)
     }
 
@@ -527,6 +528,9 @@ extension MessageViewController {
     /// Дослушали голосовое seq — запустить следующее голосовое ниже (если есть).
     func linia2PlayNextVoice(after seq: Int) {
         guard view.window != nil, let i = messageSeqIdIndex[seq], i + 1 < messages.count else { return }
+        // LINIA2 (next25, reactionsV2): старое голосовое само не играет — автопереход только за голосовым,
+        // которое пользователь запустил нажатием в этом показе чата (не от остановки плеера при открытии/возврате).
+        if Self.l2ReactionsV2 && !linia2VoiceUserChain { return }
         for j in (i + 1)..<messages.count {
             let m = messages[j]
             guard let key = linia2VoiceKey(m) else { continue }

@@ -486,12 +486,38 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         Cache.log.info("User tapped on notification")
         L2Log.event("l2_push_opened", ["what": (userInfo["what"] as? String) ?? "msg"])
         defer { completionHandler() }
+        // LINIA2 (next25, reactionsV2): чат открывается на том сообщении, о котором уведомление (seq из payload).
+        if MessageViewController.l2ReactionsV2 {
+            AppDelegate.linia2OpenFromNotification(userInfo)
+            return
+        }
         guard let topicName = userInfo["topic"] as? String, !topicName.isEmpty else { return }
         // LINIA2 (вылет «уведомление → PIN → …», 1008): раньше без входа — второе параллельное подключение
         // (connectAndLoginSync с глобальной очереди, одновременно с connectInBackground из willEnterForeground),
         // и переход к чату — только после входа (до 20 с ожидания). Теперь: чат открывается сразу из кэша
         // (после PIN-кода, если он показан), подключение — обычным путём, с повторами.
         let open = { UiUtils.routeToMessageVC(forTopic: topicName) }
+        if Linia2AppLock.shared.isLocked {
+            Linia2AppLock.shared.afterUnlock(open)
+        } else {
+            open()
+        }
+        if !Cache.tinode.isConnectionAuthenticated { AppDelegate.connectInBackground(attempt: 0) }
+    }
+}
+
+extension AppDelegate {
+    /// LINIA2 (next25, reactionsV2): нажатие на уведомление — чат открывается (после PIN, если он показан)
+    /// и прокручивается ровно к сообщению seq с подсветкой (а не к первому за день / к «Новые сообщения»).
+    /// Вызывается и тестовым крючком (L2_TEST_OPEN_PUSH).
+    static func linia2OpenFromNotification(_ userInfo: [AnyHashable: Any]) {
+        guard let topicName = userInfo["topic"] as? String, !topicName.isEmpty else { return }
+        let seq = Int(userInfo["seq"] as? String ?? "") ?? (userInfo["seq"] as? Int) ?? 0
+        let open = {
+            UiUtils.routeToMessageVC(forTopic: topicName) { vc in
+                if seq > 0 { vc?.linia2JumpTo(seq: seq) }
+            }
+        }
         if Linia2AppLock.shared.isLocked {
             Linia2AppLock.shared.afterUnlock(open)
         } else {

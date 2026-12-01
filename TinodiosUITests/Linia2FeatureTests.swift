@@ -579,6 +579,189 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         waitForExpectations(timeout: 5)
     }
 
+    // MARK: - LINIA2 (next25): голосовые как в WhatsApp (features.voiceWA); запись — тишина (-l2-fake-mic)
+
+    private func openVoiceChat() {
+        app.launchArguments.append("-l2-fake-mic")
+        openPeerChat()
+    }
+
+    private func micButton() -> XCUIElement {
+        let rec = app.buttons["l2.chat.send"].firstMatch
+        wait(rec, "кнопка записи")
+        if rec.value as? String == "камера" { rec.tap(); sleep(1) }
+        XCTAssertEqual(rec.value as? String, "микрофон", "кнопка записи не в режиме микрофона")
+        return rec
+    }
+
+    private func voiceIds() -> Set<String> {
+        let q = app.descendants(matching: .any).matching(NSPredicate(format: "identifier MATCHES 'l2[.]voice[.][0-9]+'"))
+        return Set(q.allElementsBoundByIndex.map { $0.identifier })
+    }
+
+    private func waitNewVoice(_ before: Set<String>, timeout: TimeInterval = 30) -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if !voiceIds().subtracting(before).isEmpty { return true }
+            usleep(700_000)
+        }
+        return false
+    }
+
+    private func recState(_ value: String, _ what: String, timeout: TimeInterval = 6) {
+        let t = any("l2.vrec.timer")
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end && (t.value as? String) != value { usleep(200_000) }
+        if (t.value as? String) != value { screenshot("НЕТ-" + what) }
+        XCTAssertEqual(t.value as? String, value, what)
+    }
+
+    private func recBarClosed(_ what: String) {
+        let t = any("l2.vrec.timer")
+        let end = Date().addingTimeInterval(8)
+        while Date() < end && t.exists && (t.value as? String) != "нет" { usleep(200_000) }
+        XCTAssertTrue(!t.exists || (t.value as? String) == "нет", what)
+        XCTAssertTrue(app.textViews["l2.chat.input"].firstMatch.waitForExistence(timeout: 5), "поле ввода не вернулось (\(what))")
+    }
+
+    /// Нажал и держишь — запись; отпустил — голосовое отправлено.
+    func testV1_VoiceHoldReleaseSends() {
+        openVoiceChat()
+        let rec = micButton()
+        let before = voiceIds()
+        rec.press(forDuration: 1.8)
+        XCTAssertTrue(waitNewVoice(before), "голосовое не отправилось после отпускания")
+        recBarClosed("панель записи не закрылась после отправки")
+        screenshot("voice-hold-release-sent")
+    }
+
+    /// Сдвиг вверх — фиксация; «Стоп» → «Прослушать» → «Удалить»: ничего не отправлено.
+    func testV2_VoiceLockListenDelete() {
+        openVoiceChat()
+        let rec = micButton()
+        let before = voiceIds()
+        let start = rec.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -150)))
+        recState("фиксация", "сдвиг вверх не зафиксировал запись")
+        XCTAssertTrue(any("l2.vrec.delete").exists, "после фиксации нет «Удалить»")
+        XCTAssertTrue(any("l2.vrec.stop").exists, "после фиксации нет «Стоп»")
+        screenshot("voice-locked")
+        sleep(2)
+        any("l2.vrec.stop").tap()
+        recState("остановлено", "«Стоп» не остановил запись")
+        wait(any("l2.vrec.play"), "«Прослушать»", timeout: 5).tap()
+        recState("прослушивание", "запись не прослушивается", timeout: 4)
+        screenshot("voice-listen")
+        wait(any("l2.vrec.delete"), "«Удалить»", timeout: 5).tap()
+        recBarClosed("после «Удалить» панель записи осталась")
+        sleep(3)
+        XCTAssertTrue(voiceIds().subtracting(before).isEmpty, "удалённая запись всё-таки отправилась")
+    }
+
+    /// Удержание 2 с — фиксация (палец можно убрать); затем «Отправить».
+    func testV3_VoiceAutoLockThenSend() {
+        openVoiceChat()
+        let rec = micButton()
+        let before = voiceIds()
+        rec.press(forDuration: 3.2)
+        recState("фиксация", "удержание 2 с не зафиксировало запись")
+        sleep(1)
+        XCTAssertTrue(voiceIds().subtracting(before).isEmpty, "после отпускания зафиксированная запись ушла сама")
+        app.buttons["l2.chat.send"].firstMatch.tap()
+        XCTAssertTrue(waitNewVoice(before), "зафиксированное голосовое не отправилось по «Отправить»")
+        recBarClosed("панель записи не закрылась после «Отправить»")
+        screenshot("voice-locked-sent")
+    }
+
+    /// Сдвиг влево во время записи — отмена.
+    func testV4_VoiceSlideLeftCancels() {
+        openVoiceChat()
+        let rec = micButton()
+        let before = voiceIds()
+        let start = rec.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: start.withOffset(CGVector(dx: -180, dy: 0)))
+        recBarClosed("после сдвига влево запись не отменилась")
+        sleep(4)
+        XCTAssertTrue(voiceIds().subtracting(before).isEmpty, "отменённое сдвигом влево голосовое отправилось")
+        screenshot("voice-cancelled")
+    }
+
+    // MARK: - LINIA2 (next25): реакции v2 (features.reactionsV2)
+
+    func testR1_ReactionToggleMenuAndScroll() {
+        openPeerChat()
+        let text = "Реакция " + Self.stamp
+        send(text)
+        sleep(2)
+        let e = "🤝"
+        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
+        let chip = cell.descendants(matching: .any)["l2.reaction.\(e)"].firstMatch
+        func react() {
+            labelContains(text).press(forDuration: 1.0)
+            wait(any("l2.menu"), "меню сообщения", timeout: 5)
+            wait(any("l2.react.\(e)"), "реакция \(e) в меню", timeout: 5).tap()
+            wait(chip, "пилюля \(e) под сообщением", timeout: 15)
+        }
+        func gone(_ what: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: chip)
+            waitForExpectations(timeout: 15)
+            XCTAssertFalse(chip.exists, what)
+        }
+        // Поставить и снять повторным нажатием на свою.
+        react()
+        XCTAssertTrue(chip.label.contains("моя"), "своя реакция не подсвечена")
+        screenshot("reaction-v2-on")
+        chip.tap()
+        gone("повторное нажатие не сняло реакцию")
+        // Поставить и снять через меню.
+        react()
+        sleep(2)
+        labelContains(text).press(forDuration: 1.0)
+        wait(any("l2.menu.unreact"), "пункт «Снять реакцию»", timeout: 5).tap()
+        gone("«Снять реакцию» в меню не сняло реакцию")
+        // Прокрутка, начатая с пилюли, — не нажатие.
+        react()
+        sleep(2)
+        let from = chip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 160)))
+        sleep(3)
+        XCTAssertTrue(chip.exists, "прокрутка с пилюли сняла реакцию (ложное срабатывание)")
+        screenshot("reaction-v2-after-scroll")
+        // Убрать за собой.
+        if chip.isHittable { chip.tap(); gone("реакция не снялась в конце") }
+    }
+
+    /// Нажатие на уведомление — чат открывается ровно на сообщении seq (не на первом непрочитанном / за день);
+    /// голосовое из уведомления само не играет.
+    func testR2_PushOpensOnExactMessage() throws {
+        openPeerChat()
+        let (b, topic) = try peer()
+        guard let peerUid = b.uid else { XCTFail("нет uid собеседника"); return }
+        any("l2.chat.back").tap()
+        sleep(1)
+        app.terminate()
+        let tag = "J" + Self.stamp
+        for i in 0..<18 { b.publish(topic, content: "\(tag)-pre\(i)", head: [:]) }
+        let target = b.publish(topic, content: Self.voiceDrafty(seconds: 3), head: ["mime": "text/x-drafty"])
+        for i in 0..<18 { b.publish(topic, content: "\(tag)-post\(i)", head: [:]) }
+        guard let seq = target else { XCTFail("собеседник не отправил голосовое"); return }
+        app.launchEnvironment["L2_TEST_OPEN_PUSH"] = "\(peerUid):\(seq)"
+        defer { app.launchEnvironment["L2_TEST_OPEN_PUSH"] = nil }
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        wait(app.textViews["l2.chat.input"].firstMatch, "чат, открытый по уведомлению", timeout: 40)
+        let v = wait(any("l2.voice.\(seq)"), "сообщение из уведомления в ленте", timeout: 40)
+        let end = Date().addingTimeInterval(15)
+        while Date() < end && !v.isHittable { usleep(500_000) }
+        screenshot("push-opened-on-message")
+        XCTAssertTrue(v.isHittable, "чат открылся не на сообщении из уведомления")
+        XCTAssertFalse(labelContains("\(tag)-pre0").isHittable, "чат открылся на первом непрочитанном, а не на сообщении из уведомления")
+        XCTAssertFalse(labelContains("\(tag)-post17").isHittable, "чат открылся внизу, а не на сообщении из уведомления")
+        for _ in 0..<10 {
+            XCTAssertNotEqual(v.value as? String, "играет", "голосовое заиграло само при открытии")
+            usleep(500_000)
+        }
+    }
+
     // MARK: - Самоуничтожение: включить → отправить → прочитали → исчезло
 
     private func isOn(_ burn: XCUIElement) -> Bool {
