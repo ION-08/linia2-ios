@@ -690,7 +690,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
 
     func testR1_ReactionToggleMenuAndScroll() {
         openPeerChat()
-        let text = "Реакция " + Self.stamp
+        let text = "Реакция " + Self.stamp + "-" + String(Int.random(in: 100...999))   // свой текст на каждый повтор теста
         send(text)
         sleep(2)
         let e = "🤝"
@@ -719,12 +719,13 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         labelContains(text).press(forDuration: 1.0)
         wait(any("l2.menu.unreact"), "пункт «Снять реакцию»", timeout: 5).tap()
         gone("«Снять реакцию» в меню не сняло реакцию")
-        // Прокрутка, начатая с пилюли, — не нажатие.
+        // Прокрутка, начатая с пилюли, — не нажатие (тянем вверх: лента внизу, сообщение остаётся на экране).
         react()
         sleep(2)
         let from = chip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: 160)))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -160)))
         sleep(3)
+        _ = chip.waitForExistence(timeout: 3)
         XCTAssertTrue(chip.exists, "прокрутка с пилюли сняла реакцию (ложное срабатывание)")
         screenshot("reaction-v2-after-scroll")
         // Убрать за собой.

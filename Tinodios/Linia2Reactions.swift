@@ -153,7 +153,7 @@ extension MessageViewController {
     @objc private func linia2DoubleTap(_ g: UITapGestureRecognizer) {
         guard Linia2Config.shared.feature("reactions") else { return }
         // reactionsV2: два быстрых касания во время прокрутки — не реакция.
-        if Self.l2ReactionsV2, let cv = collectionView, cv.isDragging || cv.isDecelerating || cv.isTracking { return }
+        if Self.l2ReactionsV2, let cv = collectionView, cv.isDragging || cv.isDecelerating { return }
         guard let cv = collectionView, let ip = cv.indexPathForItem(at: g.location(in: cv)), ip.item < messages.count else { return }
         let msg = messages[ip.item]
         guard !msg.isDeleted, msg.seqId > 0 else { return }

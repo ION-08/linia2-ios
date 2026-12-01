@@ -65,6 +65,7 @@ extension MessageViewController: SendMessageBarDelegate {
             Cache.mediaRecorder.start()
         case .stopAndSend:
             Cache.mediaRecorder.stop()
+            if SendMessageBar.l2VoiceWA { currentAudioPlayer?.delegate = nil }   // voiceWA: «стоп» плеера не возвращает панель
             currentAudioPlayer?.stop()
             currentAudioPlayer = nil
             if let recordURL = Cache.mediaRecorder.recordFileURL {
@@ -76,6 +77,8 @@ extension MessageViewController: SendMessageBarDelegate {
             Cache.mediaRecorder.pause()
         case .stopAndDelete:
             Cache.mediaRecorder.stop(discard: true)
+            // voiceWA: «Удалить» во время прослушивания — событие «остановлен» от плеера снова показывало панель записи.
+            if SendMessageBar.l2VoiceWA { currentAudioPlayer?.delegate = nil }
             currentAudioPlayer?.stop()
             currentAudioPlayer = nil
             (self.inputAccessoryView as! SendMessageBar).audioPlaybackAction(.playbackReset)
@@ -218,6 +221,7 @@ extension MessageViewController: MediaRecorderDelegate {
 extension MessageViewController: VLCMediaPlayerDelegate {
     func mediaPlayerStateChanged(_ notification: Notification) {
         guard let player = notification.object as? VLCMediaPlayer else { return }
+        if SendMessageBar.l2VoiceWA && player !== currentAudioPlayer { return }   // запоздалое событие отпущенного плеера
 
         switch player.state {
         case .playing:
