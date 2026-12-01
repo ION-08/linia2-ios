@@ -483,4 +483,56 @@ final class Linia2VersionsTests: XCTestCase {
         let none = V.Info(current: "1.3")
         XCTAssertEqual(V.updateURLs(none, host: "h").map { $0.absoluteString }, ["itms-beta://", "https://testflight.apple.com"])
     }
+
+    // MARK: LINIA2 (next24): лестница маскировки звонка
+
+    private let turnUrls = ["stun:v2.chat-linia.site:3478",
+                            "turn:v2.chat-linia.site:3478?transport=udp", "turn:v2.chat-linia.site:3478?transport=tcp",
+                            "turns:turn.v2.chat-linia.site:443?transport=tcp",
+                            "turn:v2b.chat-linia.site:3478?transport=udp", "turns:turn.v2b.chat-linia.site:443?transport=tcp"]
+    private let mainHosts: Set<String> = ["v2.chat-linia.site", "v2b.chat-linia.site", "turn.v2.chat-linia.site", "turn.v2b.chat-linia.site"]
+
+    func testIceStageClassify() {
+        typealias L = Linia2IceLadder
+        XCTAssertEqual(L.stage(of: "stun:v2.chat-linia.site:3478", mainHosts: mainHosts), .direct)
+        XCTAssertEqual(L.stage(of: "turn:v2.chat-linia.site:3478?transport=udp", mainHosts: mainHosts), .direct)
+        XCTAssertEqual(L.stage(of: "turns:turn.v2.chat-linia.site:443?transport=tcp", mainHosts: mainHosts), .tls443)
+        XCTAssertEqual(L.stage(of: "turn:turn.v2.chat-linia.site:443?transport=udp", mainHosts: mainHosts), .udp443)
+        XCTAssertEqual(L.stage(of: "turn:91.198.166.27:3478?transport=udp", mainHosts: mainHosts), .ru)
+        XCTAssertEqual(L.stage(of: "turn:[2a01::1]:3478", mainHosts: mainHosts, ruHosts: ["2a01::1"]), .ru)
+        XCTAssertNil(L.stage(of: "garbage", mainHosts: mainHosts))
+    }
+
+    func testIcePlanDefaultRuAndTlsOnly() {
+        typealias L = Linia2IceLadder
+        let all: Set<Linia2IceStage> = [.direct, .tls443]
+        XCTAssertEqual(L.plan(available: all, order: nil, ruFirst: false, udp443Enabled: false, tlsOnly: false), [.direct, .tls443])
+        // Ступень 2 выключена, пока сервер не включит features.turnUdp443.
+        let with443: Set<Linia2IceStage> = [.direct, .udp443, .tls443]
+        XCTAssertEqual(L.plan(available: with443, order: nil, ruFirst: false, udp443Enabled: false, tlsOnly: false), [.direct, .tls443])
+        XCTAssertEqual(L.plan(available: with443, order: nil, ruFirst: false, udp443Enabled: true, tlsOnly: false), [.direct, .udp443, .tls443])
+        // Российский IP: мост первым.
+        let ru: Set<Linia2IceStage> = [.direct, .tls443, .ru]
+        XCTAssertEqual(L.plan(available: ru, order: nil, ruFirst: true, udp443Enabled: false, tlsOnly: false), [.ru, .direct, .tls443])
+        // «Всегда маскировать» — сразу ступень 3.
+        XCTAssertEqual(L.plan(available: ru, order: nil, ruFirst: true, udp443Enabled: true, tlsOnly: true), [.tls443])
+        // Порядок с сервера.
+        XCTAssertEqual(L.plan(available: ru, order: ["tls443", "ru", "bogus", "direct"], ruFirst: true, udp443Enabled: false, tlsOnly: false),
+                       [.tls443, .ru, .direct])
+        // Запомненная ступень.
+        XCTAssertEqual(L.startIndex(plan: [.direct, .tls443], remembered: .tls443), 1)
+        XCTAssertEqual(L.startIndex(plan: [.direct, .tls443], remembered: .ru), 0)
+    }
+
+    func testIceStageUrlsAndNetworkKey() {
+        typealias L = Linia2IceLadder
+        XCTAssertEqual(L.urls(turnUrls, for: .tls443, mainHosts: mainHosts, udp443Enabled: false),
+                       ["turns:turn.v2.chat-linia.site:443?transport=tcp", "turns:turn.v2b.chat-linia.site:443?transport=tcp"])
+        XCTAssertEqual(L.urls(turnUrls, for: .direct, mainHosts: mainHosts, udp443Enabled: false).count, turnUrls.count)
+        XCTAssertEqual(L.urls(turnUrls + ["turn:turn.v2.chat-linia.site:443?transport=udp"], for: .direct, mainHosts: mainHosts,
+                              udp443Enabled: false).count, turnUrls.count)
+        XCTAssertEqual(L.networkKey(interface: "cell", publicIP: "37.168.161.199"), "cell/37.168")
+        XCTAssertEqual(L.networkKey(interface: "wifi", publicIP: nil), "wifi")
+        XCTAssertEqual(L.networkKey(interface: "cell", publicIP: "2a01:e0a:1:2::5"), "cell/2a01:e0a")
+    }
 }

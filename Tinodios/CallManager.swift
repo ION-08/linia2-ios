@@ -53,6 +53,8 @@ class CallManager {
             if oldValue != nil && now == nil {
                 connectTimer?.invalidate()
                 connectTimer = nil
+                // LINIA2 (next24): сигнализация звонка (lp-h3 на сотовой) — снова как обычно.
+                DispatchQueue.main.async { Linia2CallSignaling.end() }
                 DispatchQueue.main.async { Linia2AppLock.shared.callDidEnd() }
             }
         }
@@ -169,17 +171,28 @@ class CallManager {
         }
         self.audioSessionChange { audioSession in
             // Bluetooth (AirPods, гарнитуры, автомобиль) — разрешён; выбор выхода — AVRoutePickerView на экране звонка.
-            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+            // LINIA2_AUDIO (next24): режим — как в didActivate (аудио — .voiceChat, видео — .videoChat).
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: CallManager.linia2Mode(audioOnly: !speaker),
+                                                            options: [.allowBluetooth, .allowBluetoothA2DP])
             if !CallManager.useCallKit {
                 try audioSession.setActive(true)
+                CallManager.linia2SelfActivated = true
             }
             try? audioSession.overrideOutputAudioPort(speaker ? .speaker : .none)
         }
     }
 
     public static func deactivateAudioSession() {
-        // С CallKit сессию выключает система (provider didDeactivate).
-        guard !CallManager.useCallKit else { return }
+        // С CallKit сессию выключает система (provider didDeactivate). LINIA2_AUDIO (next24): кроме сессии, включённой
+        // самим приложением (гудки без CallKit, сторож звука) — её CallKit не выключит, и следующий звонок остаётся без
+        // didActivate (звонок 30.11 23:37: rtcActive=1 до ответа, звука нет).
+        guard !CallManager.useCallKit else {
+            if linia2SelfActivated {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { CallManager.linia2ReleaseSelfActivated(reason: "call-end") }
+            }
+            return
+        }
+        linia2SelfActivated = false
         if linia2WebAudio { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation); return }
         self.audioSessionChange { audioSession in
             try audioSession.setActive(false)
@@ -198,6 +211,7 @@ class CallManager {
             do { try s.setActive(true) } catch { ok = false; throw error }
             if !Linia2CallCenter.hasExternalOutput() { try? s.overrideOutputAudioPort(speaker ? .speaker : .none) }
         }
+        if ok { linia2SelfActivated = true }
         return ok
     }
 
@@ -209,6 +223,7 @@ class CallManager {
         Cache.log.info("CallManager: CallKit did not activate audio, enabling manually")
         audioSessionChange { s in try s.setActive(true) }
         rtc.isAudioEnabled = true
+        if !linia2AudioActive { linia2SelfActivated = true }
     }
 
     // Registers an outgoing call that's just been started.
@@ -219,6 +234,9 @@ class CallManager {
         }
         let tinode = Cache.tinode
         let call = Call(uuid: UUID(), topic: topicName, from: tinode.myUid!, seq: -1, audioOnly: isAudioOnly)
+        // LINIA2_AUDIO (next24): «зависший» звук / звонок CallKit прошлого раза — снять до нового (иначе нет didActivate).
+        linia2PrepareAudioForNewCall(keep: nil, reason: "outgoing")
+        Linia2Turn.shared.linia2TestBlockForCall()
         self.callInProgress = call
         CallManager.activateAudioSession(withSpeaker: !isAudioOnly)
         Cache.log.info("Starting outgoing call (uuid: %@) on topic: %@", call.uuid.uuidString, topicName)
@@ -292,8 +310,10 @@ class CallManager {
             return
         }
 
+        if !alreadyReported { linia2PrepareAudioForNewCall(keep: nil, reason: "incoming") }
         self.callInProgress = Call(uuid: uuid, topic: topicName, from: fromUid, seq: seq, audioOnly: audioOnly)
         // LINIA2: TURN заранее — к моменту «Принять» данные уже в кэше, ответ на offer без ожидания.
+        Linia2Turn.shared.linia2TestBlockForCall()
         Linia2Turn.shared.prefetch()
         let tinode = Cache.tinode
         let user: DefaultUser? = tinode.getUser(with: fromUid)
@@ -315,7 +335,7 @@ class CallManager {
                     Linia2TestProbe.incomingShown += 1
                     Linia2TestProbe.bgAnswers += 1
                     CallManager.activateAudioSession(withSpeaker: !audioOnly)
-                    _ = self.acceptPendingCall()
+                    Linia2CallSignaling.begin(topic: topicName) { _ = self.acceptPendingCall() }
                     return
                 }
                 let alert = UIAlertController(title: "Входящий звонок",
@@ -334,7 +354,8 @@ class CallManager {
                 })
                 alert.addAction(UIAlertAction(title: "Принять", style: .default) { _ in
                     CallManager.activateAudioSession(withSpeaker: !audioOnly)
-                    _ = self.acceptPendingCall()
+                    // LINIA2 (next24, 1.3): сотовая сеть — accept по lp-h3 (без переключения — сразу).
+                    Linia2CallSignaling.begin(topic: topicName) { _ = self.acceptPendingCall() }
                 })
                 var top = Linia2Root.window?.rootViewController
                 while let p = top?.presentedViewController { top = p }
@@ -397,6 +418,7 @@ class CallManager {
             }
             // LINIA2 (правило Apple PushKit): reportNewIncomingCall — ПЕРВЫМ, в том же цикле, до любых проверок
             // (база, Tinode, Keychain, список завершённых). Проверки — после отчёта; не прошли — reportCall(ended).
+            // (Снятие «зависшего» звука прошлого звонка — в reportIncomingCall, без сети и базы.)
             let uuid = UUID()
             reportToSystem(uuid: uuid, topic: topic, handle: name, audioOnly: audioOnly) { err in
                 let next = {
@@ -984,5 +1006,108 @@ enum Linia2CallEndedByPush {
             }
         }
         d.set(fresh.isEmpty ? nil : fresh, forKey: kKey)
+    }
+}
+
+
+// MARK: - LINIA2_AUDIO (next24): звук звонка (CallKit didActivate, «зависшая» сессия, сторож звука)
+//
+// Разбор звонка 30.11 23:37 (call_diag 3268, iOS 27.3, принимающий): события audio/activated нет, rtcActive=1 ещё
+// до ответа (сессию за 7 минут до этого включили сами — гудки «manual-session» в звонке 3265, — и её никто не выключил:
+// deactivateAudioSession() под CallKit ничего не делал), ensureAudioEnabled через 2 с после connected поставил
+// isAudioEnabled=true, но аудиомодуль не заработал: a_samples=0, atx=0 весь звонок. Теперь:
+//  • сессию, включённую самим приложением, выключаем в конце звонка и перед новым звонком CallKit;
+//  • зависшие звонки CallKit (не завершённые в системе) — завершаем перед новым;
+//  • сторож звука на экране звонка (CallViewController.linia2AudioWatchdog) перезапускает звук.
+extension CallManager {
+    /// Аудиосессию включило само приложение (гудки без CallKit, запасной путь, сторож) — CallKit её не выключит.
+    static var linia2SelfActivated = false
+    /// Когда CallKit включил звук (didActivate) — для сторожа и диагностики.
+    static var linia2AudioActivatedAt: Date?
+    /// События звука до появления экрана звонка (диагностики ещё нет) — экран добавит их при старте.
+    static var linia2PendingAudioEvents: [[String: Any]] = []
+
+    /// Режим аудиосессии звонка: аудио — .voiceChat, видео — .videoChat.
+    static func linia2Mode(audioOnly: Bool) -> AVAudioSession.Mode { audioOnly ? .voiceChat : .videoChat }
+
+    /// Выключить сессию, которую включило приложение (не CallKit). WebRTC — audioSessionDidDeactivate (парно к didActivate).
+    static func linia2ReleaseSelfActivated(reason: String) {
+        guard linia2SelfActivated, !linia2WebAudio, !linia2AudioActive else { return }
+        // Новый звонок уже идёт — не трогаем (его звук включит CallKit или сторож).
+        if Cache.callManager.callInProgress != nil && reason == "call-end" { return }
+        linia2SelfActivated = false
+        linia2ForceDeactivate(reason: reason)
+    }
+
+    /// Выключить AVAudioSession приложения (ошибки — только в журнал): перед новым звонком CallKit.
+    static func linia2ForceDeactivate(reason: String) {
+        let rtc = RTCAudioSession.sharedInstance()
+        let wasActive = rtc.isActive
+        if rtc.useManualAudio && rtc.isAudioEnabled { rtc.isAudioEnabled = false }
+        var err = 0
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            err = (error as NSError).code
+        }
+        if wasActive { rtc.audioSessionDidDeactivate(AVAudioSession.sharedInstance()) }
+        L2Log.event("l2_audio_release", ["why": reason, "rtcActive": wasActive ? 1 : 0, "err": err])
+        Cache.log.info("CallManager: audio session released (%@), rtcActive=%d err=%d", reason, wasActive ? 1 : 0, err)
+    }
+
+    /// Перед новым звонком CallKit (входящий/исходящий): снять зависший звук и зависшие звонки CallKit.
+    func linia2PrepareAudioForNewCall(keep: UUID?, reason: String) {
+        guard CallManager.useCallKit else { return }
+        CallManager.linia2PendingAudioEvents = []
+        var stale = 0
+        for c in callController.callObserver.calls where !c.hasEnded && c.uuid != keep && c.uuid != callInProgress?.uuid {
+            stale += 1
+            callDelegate.reportEnded(uuid: c.uuid, reason: .failed)
+        }
+        if stale > 0 {
+            L2Log.event("l2_call_stale_callkit", ["n": stale, "why": reason])
+            CallManager.linia2PendingAudioEvents.append(["type": "audio-watchdog", "reason": "stale-callkit-call", "n": stale])
+        }
+        // CallKit сам ведёт звук другого (настоящего) звонка — не трогаем.
+        guard !CallManager.linia2WebAudio, !CallManager.linia2AudioActive else { return }
+        let rtc = RTCAudioSession.sharedInstance()
+        if CallManager.linia2SelfActivated || rtc.isActive || stale > 0 {
+            CallManager.linia2PendingAudioEvents.append(["type": "audio-watchdog", "reason": "stale-session",
+                                                         "self": CallManager.linia2SelfActivated ? 1 : 0, "rtcActive": rtc.isActive ? 1 : 0])
+            CallManager.linia2SelfActivated = false
+            CallManager.linia2ForceDeactivate(reason: "before-" + reason)
+        }
+    }
+
+    /// Сторож звука: включить звук самим (CallKit didActivate не пришёл) или перезапустить аудиомодуль WebRTC.
+    /// Возвращает описание действия для диагностики. Звонок на WKWebView — не трогаем (звук ведёт WebKit).
+    static func linia2RestartAudio(audioOnly: Bool, attempt: Int) -> [String: Any] {
+        guard !linia2WebAudio else { return ["action": "skip-web"] }
+        let rtc = RTCAudioSession.sharedInstance()
+        var out: [String: Any] = ["attempt": attempt, "callkit": linia2AudioActive ? 1 : 0]
+        if !linia2AudioActive || attempt >= 2 {
+            // Сессию включаем сами (как CallKit): категория/режим, setActive, затем — WebRTC audioSessionDidActivate.
+            let s = AVAudioSession.sharedInstance()
+            var err = 0
+            do {
+                try s.setCategory(.playAndRecord, mode: linia2Mode(audioOnly: audioOnly), options: [.allowBluetooth, .allowBluetoothA2DP])
+                try s.setActive(true)
+            } catch {
+                err = (error as NSError).code
+            }
+            out["activate"] = err == 0 ? "ok" : "err"
+            if err != 0 { out["err"] = err }
+            if err == 0 && !linia2AudioActive {
+                linia2SelfActivated = true
+                if !rtc.isActive { rtc.audioSessionDidActivate(s) }
+            }
+        }
+        // Перезапуск аудиомодуля WebRTC (захват и воспроизведение).
+        rtc.useManualAudio = true
+        rtc.isAudioEnabled = false
+        rtc.isAudioEnabled = true
+        out["rtcActive"] = rtc.isActive ? 1 : 0
+        out["route"] = AVAudioSession.sharedInstance().currentRoute.outputs.first?.portType.rawValue ?? "none"
+        return out
     }
 }
