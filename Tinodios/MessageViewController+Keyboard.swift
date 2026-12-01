@@ -178,11 +178,15 @@ extension MessageViewController {
             return
         }
         let bar = inputAccessoryView
+        // Int(CGFloat) падает (SIGTRAP), если значение бесконечно/NaN или вне Int: lastTop до первого показа
+        // клавиатуры — .greatestFiniteMagnitude (вылет в CI 01.12 при открытии чата, testC1). Для журнала —
+        // безопасное округление: нечисловое → -1, вне ±1e9 → граница.
+        func i(_ v: CGFloat) -> Int { v.isFinite ? Int(min(max(v, -1e9), 1e9)) : -1 }
         Linia2LaunchLog.shared.step("kbd-heal", [
-            "why": why, "n": n, "cells": cells.count, "off": Int(cv.contentOffset.y), "maxY": Int(maxY),
-            "cs": Int(cv.contentSize.height), "h": Int(cv.bounds.height), "inB": Int(cv.contentInset.bottom),
-            "inT": Int(inset.top), "bar": Int(bar?.bounds.height ?? -1), "lift": Int(Linia2KbdLift.target?.transform.ty ?? 0),
-            "kbTop": Int(Linia2KbdLift.lastTop), "H": Int(cv.window?.bounds.height ?? 0)])
+            "why": why, "n": n, "cells": cells.count, "off": i(cv.contentOffset.y), "maxY": i(maxY),
+            "cs": i(cv.contentSize.height), "h": i(cv.bounds.height), "inB": i(cv.contentInset.bottom),
+            "inT": i(inset.top), "bar": i(bar?.bounds.height ?? -1), "lift": i(Linia2KbdLift.target?.transform.ty ?? 0),
+            "kbTop": i(Linia2KbdLift.lastTop), "H": i(cv.window?.bounds.height ?? 0)])
         Linia2LaunchLog.shared.uploadSoon()
         Cache.log.error("LINIA2_KBD_FEED: feed empty on screen (offset %f, max %f, cells %d) — scroll to last messages",
                         Double(cv.contentOffset.y), Double(maxY), cells.count)
