@@ -120,7 +120,8 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         // Reload topics after the app became active.
         self.interactor?.loadAndPresentTopics()
         // LINIA2_UNREAD: досинхронизация после фона ({get me sub ims}); канал «умер» во сне — переподключение.
-        Linia2Unread.syncMe("foreground")
+        // LINIA2 (1025): дельта подписок при возврате — источник вылета 1024 (исправлен в MeTopic); выключаемо флагом.
+        if Linia2Config.shared.feature("unreadSyncForeground", default: true) { Linia2Unread.syncMe("foreground") }
     }
     @objc
     func appGoingInactive() {

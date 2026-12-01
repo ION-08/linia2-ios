@@ -1113,6 +1113,11 @@ final class Linia2Transports {
         Connection.linia2SwitchTimeout = clamp(cfg.number("features", "transportSwitchSeconds"), 5, 2, 30)
         let stall = cfg.number("features", "transportStallSeconds") ?? 30
         Connection.linia2StallTimeout = stall <= 0 ? 0 : min(300, max(10, stall))
+        // LINIA2 (1025): устойчивый long-polling (см. Linia2LongPoll).
+        Tinode.linia2ConfigureLongPoll(resilient: cfg.feature("lpResilient", default: true),
+                                       pollTimeout: clamp(cfg.number("features", "lpPollTimeoutS"), 25, 10, 75),
+                                       keepalive: clamp(cfg.number("features", "lpKeepaliveS"), 12, 0, 60),
+                                       h3FallbackH2: cfg.feature("lpH3FallbackH2", default: true))
         var base: [Linia2Route] = []
         var list: [Linia2Route] = []
         if enabled {
@@ -1166,6 +1171,14 @@ final class Linia2Transports {
         }
         L2Log.event("l2_transport", ["route": r.id, "proto": proto ?? ""])
     }
+
+    /// LINIA2 (1025): маршрут — запомненный удачный (звонок на LP «по памяти»)?
+    func isRememberedRoute(_ r: Linia2Route) -> Bool {
+        UserDefaults.standard.string(forKey: Self.kLast) == r.id
+    }
+    /// Первый WebSocket-маршрут из настроек.
+    var firstWsRoute: Linia2Route? { baseRoutes.first { $0.kind == .ws } }
+    func forgetRememberedRoute() { forgetRemembered() }
 
     private func forgetRemembered() {
         UserDefaults.standard.removeObject(forKey: Self.kLast)
@@ -1222,6 +1235,8 @@ final class Linia2Transports {
 
     /// Плашка при переходе: «Плохое соединение — подключаемся через резервный канал K из N…» (nil — обычный текст).
     var fallbackText: String? {
+        // LINIA2 (1025): во время вызова/звонка — без пугающего «резервный канал K из N» (сигналы звонка идут и через call-sig).
+        guard !inCall else { return nil }
         guard routes().count > 1, let st = Cache.tinode.linia2RouteStatus, !st.connected, st.count > 1,
               st.index > 1 || st.failedInCycle > 0 else { return nil }
         let fmt = L2T("l2.net.fallback", "Плохое соединение — подключаемся через резервный канал %d из %d…")

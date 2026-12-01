@@ -535,4 +535,120 @@ final class Linia2VersionsTests: XCTestCase {
         XCTAssertEqual(L.networkKey(interface: "wifi", publicIP: nil), "wifi")
         XCTAssertEqual(L.networkKey(interface: "cell", publicIP: "2a01:e0a:1:2::5"), "cell/2a01:e0a")
     }
+    // MARK: LINIA2 (1025): сигнализация звонка v2 и правила медиа
+
+    func testCallSigIdsAndDedupe() {
+        typealias L = Linia2CallSigLogic
+        let a = L.newId("offer"), b = L.newId("offer")
+        XCTAssertTrue(a.hasPrefix("o-")); XCTAssertNotEqual(a, b)
+        XCTAssertTrue(L.newId("cand").hasPrefix("c-")); XCTAssertTrue(L.newId("offer-req").hasPrefix("r-"))
+        XCTAssertTrue(L.newId("accept").hasPrefix("ac-")); XCTAssertTrue(L.newId("hangup").hasPrefix("h-"))
+        let seen = Linia2SeenIds(ttl: 60)
+        let t0 = Date()
+        XCTAssertTrue(seen.firstTime("o-1", now: t0))
+        XCTAssertFalse(seen.firstTime("o-1", now: t0.addingTimeInterval(1)))   // та же копия через другой путь
+        XCTAssertTrue(seen.firstTime("o-1", now: t0.addingTimeInterval(61)))   // старше 60 с — забыта
+        XCTAssertTrue(seen.contains("o-1", now: t0.addingTimeInterval(62)))
+    }
+
+    func testCallSigParseFetch() {
+        typealias L = Linia2CallSigLogic
+        let json: [String: Any] = ["ok": true, "next": 1234, "items": [
+            ["n": 1202, "id": "c-1", "kind": "cand", "payload": ["candidate": "candidate:1 1 udp 1 1.2.3.4 5 typ host ufrag AbCd", "sdpMLineIndex": 0, "sdpMid": "0"]],
+            ["n": 1201, "id": "o-1", "kind": "offer", "from": "usrX", "t": 1764570000123, "payload": ["type": "offer", "sdp": "v=0"]],
+            ["n": 1203, "kind": "bogus"],
+            ["n": 1204, "id": "h-1", "kind": "hangup", "payload": ["reason": "no-media"]]]]
+        let r = L.parseFetch(json)
+        XCTAssertEqual(r.next, 1234)
+        XCTAssertEqual(r.items.map { $0.id }, ["o-1", "c-1", "h-1"])
+        XCTAssertEqual(r.items[0].payload["sdp"], .string("v=0"))
+        XCTAssertEqual(r.items[1].payload["sdpMLineIndex"], .int(0))
+        XCTAssertEqual(r.items[2].payload["reason"], .string("no-media"))
+        XCTAssertEqual(L.candidateUfrag(r.items[1].payload), "AbCd")
+        XCTAssertEqual(L.candidateUfrag(["usernameFragment": .string("zz"), "candidate": .string("x ufrag AbCd")]), "zz")
+        // next нет — максимум n; пустой ответ — ничего.
+        XCTAssertEqual(L.parseFetch(["items": [["n": 7, "id": "a-1", "kind": "answer"]]]).next, 7)
+        XCTAssertTrue(L.parseFetch(nil).items.isEmpty)
+        XCTAssertEqual(L.sdpUfrag("v=0\r\na=ice-ufrag:Qw3r\r\na=ice-pwd:x"), "Qw3r")
+        // Кандидаты прошлого ICE отбрасываются, новые (ещё неизвестный ufrag) — нет.
+        XCTAssertTrue(L.isStaleCandidate(ufrag: "old", current: "new", previous: ["old"]))
+        XCTAssertFalse(L.isStaleCandidate(ufrag: "new", current: "new", previous: ["old"]))
+        XCTAssertFalse(L.isStaleCandidate(ufrag: "next", current: "new", previous: ["old"]))
+        XCTAssertFalse(L.isStaleCandidate(ufrag: nil, current: "new", previous: ["old"]))
+    }
+
+    func testCallSigJsonRoundTrip() {
+        typealias L = Linia2CallSigLogic
+        let v: JSONValue = .dict(["type": .string("offer"), "sdp": .string("v=0"), "n": .int(3), "f": .bool(true), "a": .array([.double(1.5)])])
+        let data = try! JSONSerialization.data(withJSONObject: L.any(v))
+        let back = L.jsonValue(try! JSONSerialization.jsonObject(with: data))
+        XCTAssertEqual(back, v)
+    }
+
+    func testMediaFlowNeedsBothDirectionsTwice() {
+        var m = Linia2MediaFlow()
+        XCTAssertFalse(m.sample(rx: 100, tx: 100, iceConnected: true, txExpected: true))
+        XCTAssertFalse(m.sample(rx: 200, tx: 100, iceConnected: true, txExpected: true))   // исходящие не растут
+        XCTAssertFalse(m.sample(rx: 300, tx: 200, iceConnected: true, txExpected: true))   // 1-й прирост в обе стороны
+        XCTAssertFalse(m.sample(rx: 300, tx: 200, iceConnected: true, txExpected: true))   // тот же замер — пропуск
+        XCTAssertTrue(m.sample(rx: 400, tx: 300, iceConnected: true, txExpected: true))    // 2-й подряд — медиа идёт
+        XCTAssertTrue(m.ok)
+        XCTAssertFalse(m.sample(rx: 500, tx: 400, iceConnected: true, txExpected: true))   // один раз
+        // Без ICE connected — не считается; микрофон выключен — исходящие не нужны.
+        var n = Linia2MediaFlow()
+        _ = n.sample(rx: 0, tx: 0, iceConnected: false, txExpected: true)
+        XCTAssertFalse(n.sample(rx: 100, tx: 100, iceConnected: false, txExpected: true))
+        XCTAssertFalse(n.sample(rx: 200, tx: 100, iceConnected: true, txExpected: false))
+        XCTAssertTrue(n.sample(rx: 300, tx: 100, iceConnected: true, txExpected: false))
+    }
+
+    func testBadNetworkAndLossWindow() {
+        XCTAssertTrue(Linia2NetQuality.isBad(rttMs: 450, loss: 0))
+        XCTAssertTrue(Linia2NetQuality.isBad(rttMs: 100, loss: 0.06))
+        XCTAssertFalse(Linia2NetQuality.isBad(rttMs: 390, loss: 0.04))
+        XCTAssertTrue(Linia2NetQuality.isBad(rttMs: 250, loss: 0, rttLimitMs: 200))
+        XCTAssertTrue(Linia2NetQuality.isVeryBad(rttMs: 1100, loss: 0))
+        XCTAssertFalse(Linia2NetQuality.isVeryBad(rttMs: 500, loss: 0.1))
+        var w = Linia2LossWindow(window: 5)
+        let t0 = Date()
+        XCTAssertEqual(w.add(lost: 0, received: 0, now: t0), 0)
+        XCTAssertEqual(w.add(lost: 10, received: 90, now: t0.addingTimeInterval(1)), 0.1, accuracy: 0.001)
+        // Через 7 с старые потери выходят из окна.
+        _ = w.add(lost: 10, received: 190, now: t0.addingTimeInterval(4))
+        XCTAssertEqual(w.add(lost: 10, received: 290, now: t0.addingTimeInterval(7)), 0, accuracy: 0.001)
+    }
+
+    func testVideoAdapterSteps() {
+        var a = Linia2VideoAdapter()
+        let t0 = Date()
+        XCTAssertEqual(a.level, .start)
+        XCTAssertEqual(a.level.width, 640); XCTAssertEqual(a.level.height, 360); XCTAssertEqual(a.level.fps, 15)
+        XCTAssertNil(a.update(bad: true, veryBad: false, now: t0))
+        XCTAssertNil(a.update(bad: true, veryBad: false, now: t0.addingTimeInterval(3)))
+        XCTAssertEqual(a.update(bad: true, veryBad: false, now: t0.addingTimeInterval(4)), .low)
+        // Очень плохая связь 6 с на low — видео выключается (звук важнее).
+        XCTAssertNil(a.update(bad: true, veryBad: true, now: t0.addingTimeInterval(5)))
+        XCTAssertEqual(a.update(bad: true, veryBad: true, now: t0.addingTimeInterval(11)), .off)
+        XCTAssertNil(a.update(bad: true, veryBad: true, now: t0.addingTimeInterval(30)))
+        // Хорошая связь 15 с — ступень вверх.
+        XCTAssertNil(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(31)))
+        XCTAssertEqual(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(46)), .low)
+        XCTAssertEqual(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(61)), .start)
+        XCTAssertEqual(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(76)), .high)
+        XCTAssertNil(a.update(bad: false, veryBad: false, now: t0.addingTimeInterval(200)))
+    }
+    // MARK: LINIA2 (1025): вылет 1024 — {meta sub} без topic (MeTopic.routeMetaSub: sub.topic!)
+
+    func testMeSubWithoutTopicDoesNotCrash() throws {
+        let tinode = Tinode(for: "l2-test", authenticateWith: "key")
+        let me = DefaultMeTopic(tinode: tinode)
+        let json = #"{"topic":"me","ts":"2026-12-01T10:00:00.000Z","sub":[{"user":"usrX","deleted":"2026-12-01T09:00:00.000Z"},{"user":"usrY","updated":"2026-12-01T09:00:00.000Z"},{"updated":"2026-12-01T09:00:00.000Z"}]}"#
+        let meta = try Tinode.jsonDecoder.decode(MsgServerMeta.self, from: Data(json.utf8))
+        XCTAssertEqual(meta.sub?.count, 3, "подписки не разобрались — тест ничего не проверил бы")
+        me.routeMeta(meta: meta)   // в 1024 — SIGTRAP (sub.topic!)
+        // Без ts при пустом subsUpdated — тоже без вылета (meta.ts!).
+        let json2 = #"{"topic":"me","sub":[{"user":"usrZ"}]}"#
+        me.routeMeta(meta: try Tinode.jsonDecoder.decode(MsgServerMeta.self, from: Data(json2.utf8)))
+    }
 }
+

@@ -176,6 +176,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // LINIA2: Firebase (Crashlytics/Analytics/FCM) — первым делом, чтобы ловить и ранние вылеты.
         // Делегаты уведомлений — до конца didFinishLaunching (иначе теряется нажатие на push при холодном старте).
         Linia2LaunchLog.shared.measure("firebase") { Linia2Firebase.configureIfNeeded() }
+        Linia2CrashCatcher.install()   // LINIA2 (1025): свой обработчик сбоев (после Crashlytics — его вызываем следом)
         UNUserNotificationCenter.current().delegate = self
         if Linia2Firebase.configured { Messaging.messaging().delegate = self }
         Linia2MainStallMonitor.shared.start()   // LINIA2: замер зависаний главного потока (l2_main_stall)
@@ -265,11 +266,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationWillResignActive(_ application: UIApplication) {
+        Linia2LaunchLog.shared.step("inactive")   // LINIA2 (1025): журнал запуска — для разбора вылетов при уходе в фон
         self.appIsStarting = false
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         Linia2LaunchLog.shared.step("background")
+        // LINIA2 (1025): фон прожил 10 с — «чистый» уход (без шага bg-alive последний шаг background = вероятный вылет).
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = application.beginBackgroundTask(withName: "l2-bg-alive") {
+            application.endBackgroundTask(bgTask); bgTask = .invalid
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            if application.applicationState == .background { Linia2LaunchLog.shared.step("bg-alive") }
+            if bgTask != .invalid { application.endBackgroundTask(bgTask); bgTask = .invalid }
+        }
         self.appIsStarting = false
         Linia2Storage.didEnterBackground()   // LINIA2: отложенный VACUUM после миграции базы
         application.applicationIconBadgeNumber = Cache.totalUnreadCount()

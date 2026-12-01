@@ -640,7 +640,7 @@ final class Linia2RoundRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferD
             self.videoIn?.markAsFinished()
             self.audioIn?.markAsFinished()
             w.endSession(atSourceTime: self.lastPTS)
-            let ms = Int(CMTimeGetSeconds(CMTimeSubtract(self.lastPTS, start)) * 1000)
+            let ms = L2Int(CMTimeGetSeconds(CMTimeSubtract(self.lastPTS, start)) * 1000, 0)
             w.finishWriting { done(w.status == .completed ? self.url : nil, ms) }
         }
     }

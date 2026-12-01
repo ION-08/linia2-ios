@@ -208,6 +208,8 @@ protocol TinodeVideoCallDelegate: AnyObject {
     /// LINIA2: веб-сокет Tinode закрылся / вход после переподключения выполнен.
     func linia2SignalingDown(reason: String)
     func linia2SignalingLoggedIn(code: Int)
+    /// LINIA2 (1025): события звонка linia2-* (offer-req, peer-net, away/back) — сервер пересылает их собеседнику.
+    func linia2InfoEvent(_ event: String, payload: JSONValue?)
 }
 
 class WebRTCClient: NSObject {
@@ -320,6 +322,10 @@ class WebRTCClient: NSObject {
     /// Последний RTT выбранной пары (с) — ptime при пересогласовании и битрейт видео.
     var linia2LastRtt: Double = 0
     private var qVideoCapped = false
+    /// LINIA2 (1025): ступень исходящего видео (старт 360p/15), видео выключено из-за сети, потолок аудио (бит/с).
+    var l2VideoLevel: Linia2VideoAdapter.Level = .start
+    var l2VideoNetOff = false
+    var l2AudioMaxBps: Int?
     /// qPcAt для потока signaling (пишется один раз на главном до создания событий ICE).
     private var linia2PcAtSnapshot: Date? { diagLock.lock(); defer { diagLock.unlock() }; return qPcAt }
 
@@ -1127,8 +1133,29 @@ extension WebRTCClient {
         if let v = video {
             let p = v.parameters
             p.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerate.rawValue)
-            for e in p.encodings { e.networkPriority = .low }
+            for e in p.encodings {
+                e.networkPriority = .low
+                // LINIA2 (1025): видео стартует с 360p/15 (дальше — ступени по качеству связи).
+                if Linia2CallFlags.videoAdaptive {
+                    e.maxBitrateBps = NSNumber(value: l2VideoLevel == .off ? Linia2VideoAdapter.Level.low.maxBitrate : l2VideoLevel.maxBitrate)
+                    e.maxFramerate = NSNumber(value: Int(l2VideoLevel == .off ? 12 : l2VideoLevel.fps))
+                    if l2VideoNetOff { e.isActive = false }
+                }
+            }
             v.parameters = p
+            if Linia2CallFlags.videoAdaptive && !l2VideoNetOff {
+                localVideoSource?.adaptOutputFormat(toWidth: l2VideoLevel.width, height: l2VideoLevel.height, fps: l2VideoLevel.fps)
+            }
+        }
+        // LINIA2 (1025): стартовый битрейт аудио ~20 кбит/с (Opus FEC/DTX — в SDP), дальше — по качеству связи.
+        if let a = audio, Linia2CallFlags.audioAdaptive {
+            let p = a.parameters
+            if !p.encodings.isEmpty {
+                let bps = l2AudioMaxBps ?? Int(Linia2CallFlags.audioStartKbps * 1000)
+                for e in p.encodings { e.maxBitrateBps = NSNumber(value: bps) }
+                a.parameters = p
+                l2AudioMaxBps = bps
+            }
         }
     }
 
@@ -1728,6 +1755,41 @@ class CallViewController: UIViewController {
     var linia2SigPingFails = 0
     var linia2SigPingAt: Date?
     var linia2SigPingBusy = false
+    // LINIA2 (1025): сигнализация v2 (call-sig), таймер по медиа, «не удалось соединиться», качество связи.
+    var l2sigClient: Linia2CallSig?
+    let l2seen = Linia2SeenIds()
+    /// Сигнал сейчас разбирается из call-sig (а не из Tinode) — для диагностики «via».
+    var l2ViaSrv = false
+    var l2LastOffer: [String: Any]?
+    var l2LastAnswer: [String: Any]?
+    var l2LastRemoteOfferSdp: String?
+    var l2LastRemoteAnswerSdp: String?
+    var l2RemoteUfrag: String?
+    var l2OldRemoteUfrags = Set<String>()
+    /// Начало установки соединения: «Принять» (принимающий) / «accepted» (звонящий).
+    var l2ConnectStart: Date?
+    var l2OfferReqs = 0
+    var l2LastOfferResend = Date.distantPast
+    var l2SrvAcceptSeen = false
+    var l2MediaFlow = Linia2MediaFlow()
+    var l2MediaOK = false
+    var l2ConnectFailed = false
+    var l2PeerNoMedia = false
+    var l2PeerBadUntil: Date?
+    var l2LossWin = Linia2LossWindow()
+    var l2PoorUntil: Date?
+    var l2BadSince: Date?
+    var l2SelPair = ""
+    var l2PairChangedAt: Date?
+    var l2Video = Linia2VideoAdapter()
+    var l2GoodSince: Date?
+    var l2BeepAt = Date.distantPast
+    var l2BeepPlayer: AVAudioPlayer?
+    var l2RetryButton: UIButton?
+    var l2SigStats: [String: Int] = [:]
+    var l2DroppedTinodeOffer = false
+    var l2CellRelayTried = false
+    var l2PeerNetSent = false
 
     class InfoListener: TinodeEventListener {
         private weak var delegate: TinodeVideoCallDelegate?
@@ -1750,6 +1812,8 @@ class CallViewController: UIViewController {
                 DispatchQueue.main.async { self.delegate?.handleRemoteHangup() }
             case "ringing":
                 DispatchQueue.main.async { self.delegate?.handleRinging() }
+            case let ev? where ev.hasPrefix("linia2-"):
+                DispatchQueue.main.async { self.delegate?.linia2InfoEvent(ev, payload: info.payload) }
             default:
                 debugPrint(info)
             }
@@ -2333,7 +2397,17 @@ class CallViewController: UIViewController {
         // 1. Сигнал собеседнику — сразу (note по веб-сокету, ответа не ждём).
         if ownsCall && !remoteEnded && self.callSeqId > 0 {
             self.topic?.videoCall(event: "hang-up", seq: self.callSeqId)
+            if !l2ConnectFailed {
+                // Через call-sig — после закрытия экрана (Tinode hang-up уже ушёл; закрытие не ждёт JSON/URLSession).
+                let seqNow = self.callSeqId
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.l2sigClient, seqNow > 0 else { return }
+                    c.seq = seqNow
+                    c.send(kind: "hangup", id: Linia2CallSigLogic.newId("hangup"), payload: ["reason": "local"])
+                }
+            }
         }
+        l2SigSummary()
         // 2. Микрофон/камера — выключить сейчас же.
         webRTCClient.linia2MuteAllForClose()
         let rtc = RTCAudioSession.sharedInstance()
@@ -2382,7 +2456,8 @@ class CallViewController: UIViewController {
                 return
             }
             ownsCall = true
-            linia2StartRingback()
+            // LINIA2 (1025): гудки — по «ringing» (вызов дошёл до собеседника), не сразу.
+            if !Linia2CallFlags.ringbackOnDelivery { linia2StartRingback() }
             // LINIA2 (1018): соединение — сразу, во время гудков: сбор кандидатов и выделение TURN (iceCandidatePoolSize)
             // идут до ответа; по «accepted» — только offer (раньше pc и TURN создавались после ответа, +0,5–1,5 с).
             // offer до ответа не уходит (canSendOffer). Не вышло — создастся по «accepted», как раньше.
@@ -2413,6 +2488,7 @@ class CallViewController: UIViewController {
                     // All good. Register the call.
                     self.callSeqId = seq
                     Cache.callManager.updateOutgoingCall(withNewSeqId: seq)
+                    DispatchQueue.main.async { self.diag?.add(["type": "invite-acked", "seq": seq]); self.stateLabel.text = self.linia2ScreenStatusText }
                     return nil
                 }
                 self.handleCallClose()
@@ -2431,6 +2507,10 @@ class CallViewController: UIViewController {
             // The callee (we) has accepted the call. Notify the caller.
             diag?.add(["type": "accept-sent"])
             self.topic?.videoCall(event: "accept", seq: self.callSeqId)
+            // LINIA2 (1025): accept — и через call-sig; offer сразу читаем с сервера (вдруг он уже там).
+            l2ConnectStart = Date()
+            l2SendSig(kind: "accept", id: Linia2CallSigLogic.newId("accept"), payload: .dict(["sess": .string(diag?.sid ?? "")]), remember: false)
+            if Linia2CallSig.fetchOnAccept { l2sig?.fetch(minInterval: 0) }
             // LINIA2_AUDIO (next24): через 2 с после ответа — есть ли звук (сессия CallKit, аудиомодуль WebRTC).
             linia2ArmAudioWatchdog(after: 2, trigger: "answer")
             if !self.isAudioOnlyCall {
@@ -2526,18 +2606,36 @@ extension CallViewController: WebRTCClientDelegate {
             payload = .dict(d)
             webRTCClient.linia2StageForOffer = nil
         }
-        self.topic?.videoCall(event: "offer", seq: self.callSeqId, payload: payload)
+        // LINIA2 (1025): один id для Tinode-копии (l2id) и call-sig.
+        let id = Linia2CallSigLogic.newId("offer")
+        if case .dict(var d)? = payload { d["l2id"] = .string(id); payload = .dict(d) }
+        if Linia2TestHook.dropTinodeOffer && !l2DroppedTinodeOffer {
+            // Автотест «offer потерялся в Tinode»: первый offer — только через call-sig.
+            l2DroppedTinodeOffer = true
+            diag?.add(["type": "uitest-drop-offer", "dir": "out"])
+        } else {
+            self.topic?.videoCall(event: "offer", seq: self.callSeqId, payload: payload)
+        }
+        l2SendSig(kind: "offer", id: id, payload: payload, remember: true)
     }
 
     func sendAnswer(withDescription sdp: RTCSessionDescription) {
         webRTCClient.diagLocalUfrag = WebRTCClient.ufrag4(sdp.sdp)
         diag?.add(["type": "answer-sent", "seq": self.callSeqId, "ufrag": WebRTCClient.ufrag4(sdp.sdp)])
-        self.topic?.videoCall(event: "answer", seq: self.callSeqId, payload: sdp.serialize())
+        var payload = sdp.serialize()
+        let id = Linia2CallSigLogic.newId("answer")
+        if case .dict(var d)? = payload { d["l2id"] = .string(id); payload = .dict(d) }
+        self.topic?.videoCall(event: "answer", seq: self.callSeqId, payload: payload)
+        l2SendSig(kind: "answer", id: id, payload: payload, remember: true)
     }
 
     func sendIceCandidate(_ candidate: RTCIceCandidate) {
         webRTCClient.diagNoteLocalSent(candidate, sent: self.topic != nil && self.callSeqId > 0)
-        self.topic?.videoCall(event: "ice-candidate", seq: self.callSeqId, payload: candidate.serialize())
+        var payload = candidate.serialize()
+        let id = Linia2CallSigLogic.newId("cand")
+        if case .dict(var d)? = payload { d["l2id"] = .string(id); payload = .dict(d) }
+        self.topic?.videoCall(event: "ice-candidate", seq: self.callSeqId, payload: payload)
+        l2SendSig(kind: "cand", id: id, payload: payload, remember: false)
     }
 
     func closeCall() {
@@ -2652,6 +2750,10 @@ extension CallViewController: TinodeVideoCallDelegate {
 
     func handleAcceptedMsg() {
         assert(Thread.isMainThread)
+        // LINIA2 (1025): вызов уже принят (accept пришёл раньше через call-sig) — это копия того же accept.
+        // Повторный accept собеседника (после переподключения) приходит только через call-sig — см. l2HandleSrv.
+        if linia2Accepted { return }
+        if l2ConnectStart == nil { l2ConnectStart = Date() }
         if linia2RingbackWanted, let t0 = linia2RingbackStarted {
             diag?.add(["type": "ringback", "state": "stop", "ms": Int(Date().timeIntervalSince(t0) * 1000),
                        "played": Int((audioPlayer?.currentTime ?? 0) * 1000), "audio": CallManager.linia2AudioActive ? 1 : 0])
@@ -2689,9 +2791,17 @@ extension CallViewController: TinodeVideoCallDelegate {
             self.handleCallClose()
             return
         }
-        guard !closed else { return }
+        guard !closed, !l2ConnectFailed else { return }
+        guard l2Gate("offer", payload) else { return }
+        // LINIA2 (1025): тот же offer (тот же sdp), уже применённый, — просто переслать прежний answer.
+        if desc.sdp == l2LastRemoteOfferSdp {
+            l2ResendAnswer()
+            return
+        }
+        l2LastRemoteOfferSdp = desc.sdp
+        l2NoteRemoteUfrag(desc.sdp)
         webRTCClient.diagRemoteUfrag = WebRTCClient.ufrag4(desc.sdp)
-        diag?.add(["type": "offer", "ufrag": WebRTCClient.ufrag4(desc.sdp)])
+        diag?.add(["type": "offer", "ufrag": WebRTCClient.ufrag4(desc.sdp), "via": l2ViaSrv ? "srv" : "tinode"])
         let peerStage = offer["l2stage"]?.asString().flatMap { Linia2IceStage(rawValue: $0) }
         // Data channel should be created by the peer. Not creating one.
         // LINIA2: обычно соединение уже создано при «Принять» (handleCallInvite) — тогда ответ мгновенный.
@@ -2712,8 +2822,13 @@ extension CallViewController: TinodeVideoCallDelegate {
             self.handleCallClose()
             return
         }
+        guard !closed, !l2ConnectFailed, l2Gate("answer", payload) else { return }
+        // LINIA2 (1025): тот же answer повторно (собеседник переслал его на наш повторный offer) — уже применён.
+        if desc.sdp == l2LastRemoteAnswerSdp { return }
+        l2LastRemoteAnswerSdp = desc.sdp
+        l2NoteRemoteUfrag(desc.sdp)
         webRTCClient.diagRemoteUfrag = WebRTCClient.ufrag4(desc.sdp)
-        diag?.add(["type": "answer", "ufrag": WebRTCClient.ufrag4(desc.sdp)])
+        diag?.add(["type": "answer", "ufrag": WebRTCClient.ufrag4(desc.sdp), "via": l2ViaSrv ? "srv" : "tinode"])
         self.webRTCClient.handleRemoteAnswerDescription(desc)
     }
 
@@ -2724,12 +2839,27 @@ extension CallViewController: TinodeVideoCallDelegate {
             self.handleCallClose()
             return
         }
+        guard !closed, !l2ConnectFailed, l2Gate("cand", payload) else { return }
+        // LINIA2 (1025): кандидат прошлого ICE (ufrag прежнего описания собеседника) — отбросить.
+        if Linia2CallSigLogic.isStaleCandidate(ufrag: Linia2CallSigLogic.candidateUfrag(iceDict), current: l2RemoteUfrag,
+                                               previous: l2OldRemoteUfrags) {
+            l2SigStats["cand_stale", default: 0] += 1
+            return
+        }
         self.webRTCClient.diagCountRemote(candidate)
         self.webRTCClient.handleRemoteIceCandidate(candidate, saveInCache: !self.callInitialSetupComplete)
     }
 
     func handleRemoteHangup() {
         assert(Thread.isMainThread)
+        guard !closed else { return }
+        if l2ConnectFailed { return }   // экран «Не удалось соединиться» уже показан — закроет пользователь
+        // LINIA2 (1025): собеседник не дождался медиа (hangup no-media / его 15 с истекли) — то же «Не удалось соединиться».
+        if Linia2CallFlags.timerOnMedia, !l2MediaOK, let st = l2ConnectStart,
+           l2PeerNoMedia || Date().timeIntervalSince(st) >= Linia2CallFlags.connectFailSeconds - 4 {
+            l2ConnectFail(remote: true)
+            return
+        }
         self.playSoundEffect("call-end")
         self.handleCallClose(remoteEnded: true)
     }
@@ -2740,6 +2870,11 @@ extension CallViewController: TinodeVideoCallDelegate {
         let first = !linia2Ringing
         linia2Ringing = true
         if first { diag?.add(["type": "ringing", "video": !isAudioOnlyCall]) }
+        // LINIA2 (1025): гудки — только когда вызов дошёл до собеседника (ringing).
+        if first && Linia2CallFlags.ringbackOnDelivery && linia2RingbackStarted == nil {
+            stateLabel.text = linia2ScreenStatusText
+            linia2StartRingback()
+        }
         self.dialingAnimation(on: true)
         // LINIA2_RINGBACK: гудки уже идут с начала вызова — не перезапускать (был слышен обрыв гудка).
         linia2RingbackWanted = true
@@ -2782,6 +2917,12 @@ extension CallViewController: TinodeVideoCallDelegate {
     }
 
     func linia2SignalingLoggedIn(code: Int) {
+        // LINIA2 (1025): переподключились во время установки (новая сессия — Tinode её сигналы звонка не перешлёт) —
+        // повторить accept через call-sig и снова читать offer с сервера.
+        if started, !closed, code < 300, callDirection == .incoming, l2ConnectStart != nil, !l2MediaOK, !l2ConnectFailed {
+            l2SendSig(kind: "accept", id: Linia2CallSigLogic.newId("accept"), payload: .dict(["sess": .string("re")]), remember: false)
+            l2sig?.fetch(minInterval: 0)
+        }
         guard started, !closed, !connectionLost, wsDown, code < 300 else { return }
         linia2Resubscribe()
     }
@@ -2821,6 +2962,7 @@ extension CallViewController {
                 diag?.add(["type": "reconnect", "state": "start", "reason": reason, "ws": wsDown, "ice": iceDown])
                 reconnectTimer?.invalidate()
                 reconnectTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.linia2ReconnectStep() }
+                l2NotifyPeerNet(bad: true)
             } else {
                 diag?.add(["type": "reconnect", "state": "update", "reason": reason, "ws": wsDown, "ice": iceDown])
             }
@@ -2831,6 +2973,7 @@ extension CallViewController {
             iceRestartAttempts = 0
             Cache.log.info("CallVC: reconnected (%@)", reason)
             diag?.add(["type": "reconnect", "state": "done", "reason": reason, "ms": Int(Date().timeIntervalSince(since) * 1000)])
+            l2NotifyPeerNet(bad: false)
         }
         stateLabel.text = linia2ScreenStatusText
         stateLabel.textColor = linia2StatusColor
@@ -3061,6 +3204,7 @@ extension CallViewController {
     /// это может занять до 20 секунд», пока не пошли звук или видео (first-audio / первый кадр; без них — 5 с после
     /// ICE connected); затем таймер — от начала медиа. Плашка «Идёт звонок» — короткий linia2StatusText.
     var linia2ScreenStatusText: String {
+        if Linia2CallFlags.timerOnMedia { return l2StatusText }
         // LINIA2_NET (1020): «Переподключение…» — только если связь не вернулась за 3 с (короткие обрывы канала
         // сигналинга, смена маршрута LP — без мигания надписи); отображение, логика переподключения прежняя.
         if connectionLost || isHeld || (reconnectingSince.map { Date().timeIntervalSince($0) > 3 } ?? false) { return linia2StatusText }
@@ -3074,6 +3218,30 @@ extension CallViewController {
         return isPoorConnection ? "Плохая связь · \(time)" : "Идёт звонок \(time)"
     }
     static let kMediaGrace: TimeInterval = 5
+
+    /// LINIA2 (1025, callTimerOnMedia): «Вызов…» → «Соединение…» → «Обмен ключами шифрования…» → «Разговор 00:01»;
+    /// переподключение — «Плохая связь. Переподключение…»; 15 с без медиа — «Не удалось соединиться: нет связи».
+    var l2StatusText: String {
+        if l2ConnectFailed { return "Не удалось соединиться: нет связи" }
+        if connectionLost { return "Связь потеряна" }
+        if isHeld { return "На удержании" }
+        if callDirection == .outgoing && !linia2Accepted {
+            // Вызов ещё не дошёл до сервера/собеседника — без гудков и с честной надписью.
+            if !Cache.tinode.isConnectionAuthenticated { return "Нет связи с сервером, ждём…" }
+            if callSeqId <= 0 { return "Соединение с сервером…" }
+            return "Вызов…"
+        }
+        if let r = reconnectingSince, Date().timeIntervalSince(r) > 3 || l2MediaOK { return "Плохая связь. Переподключение…" }
+        guard l2MediaOK, let start = linia2MediaAt else {
+            if let st = webRTCClient.linia2Stage, st.hasRemote, st.signaling == .stable { return "Обмен ключами шифрования…" }
+            if webRTCClient.isWebEngine, callInitialSetupComplete { return "Обмен ключами шифрования…" }
+            return "Соединение…"
+        }
+        if let u = l2PeerBadUntil, u > Date() { return "У собеседника плохая связь…" }
+        let sec = Int(Date().timeIntervalSince(start))
+        let time = String(format: "%02d:%02d", sec / 60, sec % 60)
+        return isPoorConnection ? "Плохая связь · \(time)" : "Разговор \(time)"
+    }
 
     /// LINIA2 (1019): строка этапа вместо долгого «Соединение…» — по реальным состояниям RTCPeerConnection
     /// (только отображение): «Ответил» → «Обмен ключами шифрования…» → «Поиск пути соединения…» →
@@ -3103,7 +3271,9 @@ extension CallViewController {
     }
 
     /// Первый звук или первый кадр собеседника.
-    func linia2MediaArrived() {
+    func linia2MediaArrived(force: Bool = false) {
+        // LINIA2 (1025): с callTimerOnMedia таймер — только по росту аудиобайт в обе стороны (l2MediaSample).
+        if Linia2CallFlags.timerOnMedia && !force { return }
         guard linia2MediaAt == nil, !closed else { return }
         linia2MediaAt = Date()
         // LINIA2 (next24): ступень, на которой пошло медиа, — запомнить для этой сети (следующий звонок начнётся с неё).
@@ -3116,6 +3286,7 @@ extension CallViewController {
     }
 
     var linia2StatusText: String {
+        if l2ConnectFailed { return "Не удалось соединиться" }
         if connectionLost { return "Связь потеряна" }
         if reconnectingSince != nil { return "Переподключение…" }
         if isHeld { return "На удержании" }
@@ -3399,6 +3570,8 @@ extension CallViewController {
                 Cache.callManager.reportConnected()
                 // LINIA2_AUDIO (next24): вместо ensureAudioEnabled — сторож звука (нет сессии / 0 байт аудио → перезапуск).
                 self.linia2ArmAudioWatchdog(after: 2, trigger: "connected")
+                // Автотест «нет медиа» (-l2-test-no-media): исходящий RTP стоит — через 15 с «Не удалось соединиться».
+                if Linia2TestHook.noMedia { self.webRTCClient.linia2SetSendingPaused(true) }
             }
             self.linia2Tick()
         })
@@ -3452,12 +3625,13 @@ extension CallViewController {
             playSoundEffect("call-out", loop: true)
         }
         if let u = unstableUntil, u < Date() { unstableUntil = nil }
-        isPoorConnection = unstableUntil != nil || (connectedAt != nil && lastStatsPoor)
+        isPoorConnection = unstableUntil != nil || (connectedAt != nil && lastStatsPoor) || (l2PoorUntil.map { $0 > Date() } ?? false)
         stateLabel.text = linia2ScreenStatusText
         stateLabel.textColor = linia2StatusColor
         if let c = connectedAt, Date().timeIntervalSince(c) < 10 || Int(Date().timeIntervalSince1970) % 2 == 0 { linia2CheckQuality() }
         linia2LadderTick()
         linia2SignalingTick()
+        l2Tick()
     }
 
     /// «Плохая связь»: потери входящих пакетов > 10% или RTT > 800 мс (статистика WebRTC, каждые 2 с).
@@ -3466,6 +3640,7 @@ extension CallViewController {
             // Движок WKWebView: байты аудио — из статистики страницы (для автотестов, как у нативного).
             let s = w.lastStats
             stateLabel.accessibilityValue = "arx=\((s["aIn"] as? NSNumber)?.intValue ?? 0) atx=\((s["aOut"] as? NSNumber)?.intValue ?? 0)"
+            l2MediaSample(rx: (s["aIn"] as? NSNumber)?.doubleValue ?? 0, tx: (s["aOut"] as? NSNumber)?.doubleValue ?? 0)
             return
         }
         webRTCClient.statistics { [weak self] report in
@@ -3473,16 +3648,23 @@ extension CallViewController {
             var lost: Double = 0, received: Double = 0
             var fraction: Double = 0
             var audioRx: Double = 0, audioTx: Double = 0
-            for (_, st) in report.statistics {
+            var aLost: Double = 0, aRecv: Double = 0
+            var selPair = ""
+            for (sid, st) in report.statistics {
                 let v = st.values
                 let kind = (v["kind"] as? String) ?? (v["mediaType"] as? String) ?? ""
                 if st.type == "inbound-rtp", kind == "audio" { audioRx += (v["bytesReceived"] as? NSNumber)?.doubleValue ?? 0 }
                 if st.type == "outbound-rtp", kind == "audio" { audioTx += (v["bytesSent"] as? NSNumber)?.doubleValue ?? 0 }
+                if st.type == "inbound-rtp", kind == "audio" {
+                    aLost += (v["packetsLost"] as? NSNumber)?.doubleValue ?? 0
+                    aRecv += (v["packetsReceived"] as? NSNumber)?.doubleValue ?? 0
+                }
                 switch st.type {
                 case "candidate-pair":
                     if (v["state"] as? String) == "succeeded", (v["nominated"] as? NSNumber)?.boolValue ?? true,
                        let r = (v["currentRoundTripTime"] as? NSNumber)?.doubleValue {
                         rtt = max(rtt, r)
+                        if (v["nominated"] as? NSNumber)?.boolValue == true { selPair = sid }
                     }
                 case "inbound-rtp":
                     lost += (v["packetsLost"] as? NSNumber)?.doubleValue ?? 0
@@ -3504,10 +3686,34 @@ extension CallViewController {
                 self.lastStats = (lost, received)
                 // Автотесты: байты аудио в обе стороны (звук идёт и к нам, и от нас).
                 self.stateLabel.accessibilityValue = "arx=\(Int(audioRx)) atx=\(Int(audioTx))"
-                self.webRTCClient.linia2AdaptVideo(rtt: rtt)
-                let poor = loss > 0.10 || rtt > 0.8
+                self.l2MediaSample(rx: audioRx, tx: audioTx)
+                var poor = loss > 0.10 || rtt > 0.8
+                if Linia2CallFlags.timerOnMedia || Linia2CallFlags.videoAdaptive {
+                    // LINIA2 (1025): «Плохая связь» — RTT > callBadNetRttMs (400) или потери входящего аудио > 5 % за 5 с.
+                    // LINIA2 (1025, диагностика владельца 01.12 14:07): потери 18 % только в первые 5 с — при смене пары
+                    // host→relay (connected+5 с), RTT 33–65 мс. Поэтому: первые 8 с после connected и 3 с после смены
+                    // выбранной пары не оцениваем (и окно потерь начинаем заново); «плохо» — только если держится 2 окна подряд (≥ 5 с между первым и текущим плохим замером).
+                    let now = Date()
+                    if !selPair.isEmpty && selPair != self.l2SelPair {
+                        if !self.l2SelPair.isEmpty { self.l2PairChangedAt = now; self.diag?.add(["type": "pair-change"]) }
+                        self.l2SelPair = selPair
+                        self.l2LossWin = Linia2LossWindow()
+                    }
+                    let aLoss = self.l2LossWin.add(lost: aLost, received: aRecv)
+                    let settling = (self.connectedAt.map { now.timeIntervalSince($0) < 8 } ?? true)
+                        || (self.l2PairChangedAt.map { now.timeIntervalSince($0) < 3 } ?? false)
+                    let badNow = !settling && Linia2NetQuality.isBad(rttMs: rtt * 1000, loss: aLoss, rttLimitMs: Linia2CallFlags.badRttMs,
+                                                                     lossLimit: Linia2CallFlags.badLossPct / 100)
+                    if badNow { if self.l2BadSince == nil { self.l2BadSince = now } } else { self.l2BadSince = nil }
+                    poor = self.l2BadSince.map { now.timeIntervalSince($0) >= Linia2CallFlags.badWindowSec } ?? false
+                    if poor { self.l2PoorUntil = now.addingTimeInterval(3) }
+                    if !settling { self.l2AdaptMedia(rttMs: rtt * 1000, loss: aLoss) }
+                    if !Linia2CallFlags.videoAdaptive { self.webRTCClient.linia2AdaptVideo(rtt: rtt) } else if rtt > 0 { self.webRTCClient.linia2LastRtt = rtt }
+                } else {
+                    self.webRTCClient.linia2AdaptVideo(rtt: rtt)
+                }
                 self.lastStatsPoor = poor
-                self.isPoorConnection = poor || self.unstableUntil != nil
+                self.isPoorConnection = poor || self.unstableUntil != nil || (self.l2PoorUntil.map { $0 > Date() } ?? false)
                 self.stateLabel.text = self.linia2ScreenStatusText
                 self.stateLabel.textColor = self.linia2StatusColor
             }
@@ -3802,6 +4008,7 @@ extension CallViewController {
 // (звук ведёт WebKit — иначе тишина в обе стороны, как 27.11).
 extension CallViewController {
     func linia2ArmAudioWatchdog(after seconds: TimeInterval, trigger: String) {
+        guard Linia2CallFlags.audioWatchdog else { return }
         linia2AudioWatchGen += 1
         let gen = linia2AudioWatchGen
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
@@ -3891,6 +4098,16 @@ extension CallViewController {
               let answered = webRTCClient.linia2AnswerAppliedAt, !webRTCClient.iceIsConnected,
               webRTCClient.signalingIsStable, Cache.tinode.isConnected else { return }
         let since = webRTCClient.linia2StageSwitchedAt.map { max($0, answered) } ?? answered
+        // LINIA2 (1025): сотовая сеть — нет медиа через ~3,5 с после ответа: ICE restart только через TURN (все relay-URL).
+        if Linia2CallFlags.cellRelayRestart, Linia2CallLadder.isCellular, !l2CellRelayTried, webRTCClient.linia2StageSwitchedAt == nil,
+           !webRTCClient.linia2IceStageNow.relayOnly, Date().timeIntervalSince(answered) >= Linia2CallFlags.cellRelayAfter {
+            l2CellRelayTried = true
+            if webRTCClient.linia2RestartIce(relayOnly: true, stage: nil, reason: "cell-relay") {
+                webRTCClient.linia2StageSwitchedAt = Date()
+                diag?.add(["type": "stage", "id": "cell-relay", "reason": "no-media-cellular"])
+            }
+            return
+        }
         let wait = webRTCClient.linia2StageSwitchedAt == nil ? Self.kStageFirstWait : Self.kStageNextWait
         guard Date().timeIntervalSince(since) >= wait else { return }
         let plan = webRTCClient.linia2Plan
@@ -3959,5 +4176,382 @@ extension CallViewController {
                 }
             }
         }
+    }
+}
+
+// MARK: - LINIA2 (1025): сигнализация v2 (call-sig), «Соединено» по медиа, «Не удалось соединиться», качество связи
+//
+// Провал 1024 (01.12 10:51): offer звонящего не дошёл до принимающего через Tinode; принимающий переподключил сигнализацию
+// и повторил accept — Tinode повторный accept не пересылает (участников уже 2), звонящий offer не повторил: 30 с «Обмен
+// ключами», 0 байт. Теперь: каждый сигнал — через Tinode И call-sig (один id, дубли отбрасываются); принимающий читает offer
+// с сервера сразу при «Принять» и раз в 1 с; нет offer 3 с — offer-req (call-sig + Tinode linia2-offer-req), звонящий
+// повторяет offer; сигнализацию во время установки не рвём (features.callNoOfferReconnect=false). Таймер — только когда
+// ICE connected и растут входящие И исходящие аудиобайты; 15 с без этого — «Не удалось соединиться: нет связи» и
+// «Перезвонить» у обоих (hangup reason no-media). Флаги — Linia2CallFlags.
+extension CallViewController {
+    var l2sig: Linia2CallSig? {
+        guard Linia2CallSig.enabled, callSeqId > 0, let name = topic?.name else { return nil }
+        if let c = l2sigClient {
+            if c.seq != callSeqId { c.seq = callSeqId }
+            return c
+        }
+        let c = Linia2CallSig(topic: name, seq: callSeqId)
+        c.onItem = { [weak self] it in self?.l2HandleSrv(it) }
+        c.onDiag = { [weak self] ev in self?.diag?.add(ev) }
+        l2sigClient = c
+        return c
+    }
+
+    /// Отправить сигнал через call-sig (с любого потока). remember — запомнить наш последний offer/answer для повтора.
+    func l2SendSig(kind: String, id: String, payload: JSONValue?, remember: Bool) {
+        let run = { [weak self] in
+            guard let self = self else { return }
+            var d = (payload.map { Linia2CallSigLogic.any($0) } as? [String: Any]) ?? [:]
+            d.removeValue(forKey: "l2id")
+            if remember && kind == "offer" { self.l2LastOffer = d }
+            if remember && kind == "answer" { self.l2LastAnswer = d }
+            self.l2SigStats["sent_" + kind, default: 0] += 1
+            self.l2sig?.send(kind: kind, id: id, payload: d)
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+    }
+
+    /// Дубль по id (Tinode-копия и call-sig) — false. Диагностика «sig» (без SDP/кандидатов).
+    func l2Gate(_ kind: String, _ payload: JSONValue?) -> Bool {
+        let via = l2ViaSrv ? "srv" : "tinode"
+        var id: String?
+        if case .dict(let d)? = payload, case .string(let s)? = d["l2id"] { id = s }
+        if let id = id, !l2seen.firstTime(id) {
+            l2SigStats["dup_" + kind, default: 0] += 1
+            if kind != "cand" { diag?.add(["type": "sig", "via": via, "kind": kind, "dup": 1]) }
+            return false
+        }
+        // Автотест «offer потерялся в Tinode» у принимающего: первый offer из Tinode не применяется.
+        if kind == "offer", via == "tinode", Linia2TestHook.dropTinodeOffer, !l2DroppedTinodeOffer, callDirection == .incoming {
+            l2DroppedTinodeOffer = true
+            diag?.add(["type": "uitest-drop-offer", "dir": "in"])
+            return false
+        }
+        l2SigStats[via + "_" + kind, default: 0] += 1
+        if kind != "cand" { diag?.add(["type": "sig", "via": via, "kind": kind, "dup": 0]) }
+        return true
+    }
+
+    func l2NoteRemoteUfrag(_ sdp: String) {
+        guard let u = Linia2CallSigLogic.sdpUfrag(sdp) else { return }
+        if let old = l2RemoteUfrag, old != u { l2OldRemoteUfrags.insert(old) }
+        l2RemoteUfrag = u
+    }
+
+    /// Сигнал собеседника из call-sig.
+    func l2HandleSrv(_ it: Linia2CallSigLogic.Item) {
+        guard !closed, started else { return }
+        var p = it.payload
+        p["l2id"] = .string(it.id)
+        let payload: JSONValue = .dict(p)
+        l2ViaSrv = true
+        defer { l2ViaSrv = false }
+        switch it.kind {
+        case "offer":
+            guard callDirection == .incoming || linia2Accepted else { return }
+            handleOfferMsg(with: payload)
+        case "answer":
+            handleAnswerMsg(with: payload)
+        case "cand":
+            handleIceCandidateMsg(with: payload)
+        case "accept":
+            guard callDirection == .outgoing, l2Gate("accept", payload) else { return }
+            if !linia2Accepted {
+                l2SrvAcceptSeen = true
+                handleAcceptedMsg()
+            } else if !l2SrvAcceptSeen {
+                l2SrvAcceptSeen = true   // копия того же accept, что пришёл через Tinode
+            } else {
+                l2ResendOffer(reason: "re-accept")
+            }
+        case "offer-req":
+            guard callDirection == .outgoing, l2Gate("offer-req", payload) else { return }
+            l2ResendOffer(reason: "offer-req")
+        case "hangup":
+            guard l2Gate("hangup", payload) else { return }
+            if case .string(let r)? = it.payload["reason"], r == "no-media" { l2PeerNoMedia = true }
+            handleRemoteHangup()
+        default:
+            break
+        }
+    }
+
+    /// Звонящий: собеседник просит offer (offer-req / повторный accept). Локальный offer без ответа — переслать его
+    /// (новый id); уже stable, а медиа нет — ICE restart.
+    func l2ResendOffer(reason: String) {
+        guard callDirection == .outgoing, linia2Accepted, !closed, !l2ConnectFailed, !connectionLost,
+              Date().timeIntervalSince(l2LastOfferResend) > 1.5 else { return }
+        l2LastOfferResend = Date()
+        if !webRTCClient.signalingIsStable, let last = l2LastOffer, let v = Linia2CallSigLogic.jsonValue(last) {
+            let id = Linia2CallSigLogic.newId("offer")
+            var pv = v
+            if case .dict(var d) = v { d["l2id"] = .string(id); pv = .dict(d) }
+            diag?.add(["type": "offer-resent", "reason": reason])
+            topic?.videoCall(event: "offer", seq: callSeqId, payload: pv)
+            l2SendSig(kind: "offer", id: id, payload: pv, remember: false)
+        } else if !l2MediaOK, webRTCClient.hasPeerConnection {
+            diag?.add(["type": "offer-resent", "reason": reason, "restart": 1])
+            _ = webRTCClient.linia2RestartIce(relayOnly: false, stage: webRTCClient.isWebEngine ? nil : webRTCClient.linia2IceStageNow,
+                                              reason: reason)
+        }
+    }
+
+    /// Принимающий: тот же offer пришёл снова — переслать прежний answer (новый id).
+    func l2ResendAnswer() {
+        guard let last = l2LastAnswer, let v = Linia2CallSigLogic.jsonValue(last) else { return }
+        let id = Linia2CallSigLogic.newId("answer")
+        var pv = v
+        if case .dict(var d) = v { d["l2id"] = .string(id); pv = .dict(d) }
+        diag?.add(["type": "answer-resent"])
+        topic?.videoCall(event: "answer", seq: callSeqId, payload: pv)
+        l2SendSig(kind: "answer", id: id, payload: pv, remember: false)
+    }
+
+    /// Раз в секунду (linia2Tick): опрос call-sig, offer-req, «Не удалось соединиться», «пик-пик» при переподключении.
+    func l2Tick() {
+        guard started, !closed, !l2ConnectFailed else { return }
+        // Опрос call-sig.
+        if let sig = l2sig {
+            if callDirection == .outgoing && !linia2Accepted {
+                sig.fetch(minInterval: 1.9)           // ждём accept (Tinode мог его потерять)
+            } else if !l2MediaOK || reconnectingSince != nil || iceRestartPending {
+                sig.fetch(minInterval: 0.9)           // установка / переподключение
+            } else {
+                sig.fetch(minInterval: 4.9)           // разговор идёт: редкая проверка
+            }
+        }
+        // Принимающий: offer не пришёл 3 с после «Принять» — offer-req (до 4 раз, каждые 3 с).
+        if callDirection == .incoming, let st = l2ConnectStart, !(diag?.has("offer") ?? true), l2OfferReqs < 4,
+           Date().timeIntervalSince(st) >= Double(3 * (l2OfferReqs + 1)) {
+            l2OfferReqs += 1
+            diag?.add(["type": "offer-req", "n": l2OfferReqs])
+            topic?.videoCall(event: "linia2-offer-req", seq: callSeqId, payload: nil)
+            l2SendSig(kind: "offer-req", id: Linia2CallSigLogic.newId("offer-req"), payload: .dict([:]), remember: false)
+        }
+        // 15 с от «Принять»/«accepted» без медиа — «Не удалось соединиться: нет связи».
+        if Linia2CallFlags.timerOnMedia, !l2MediaOK, !connectionLost, let st = l2ConnectStart,
+           Date().timeIntervalSince(st) >= Linia2CallFlags.connectFailSeconds {
+            l2ConnectFail(remote: false)
+            return
+        }
+        // «Пик-пик» каждые ~2 с, пока идёт переподключение.
+        if let since = reconnectingSince, Linia2CallFlags.reconnectBeeps, !isHeld,
+           Date().timeIntervalSince(since) > 1.5, Date().timeIntervalSince(l2BeepAt) >= 2 {
+            l2BeepAt = Date()
+            l2PlayBeep()
+        }
+    }
+
+    /// «Не удалось соединиться: нет связи» + «Перезвонить». Собеседнику — hangup с причиной no-media (Tinode + call-sig).
+    func l2ConnectFail(remote: Bool) {
+        guard !closed, !l2ConnectFailed else { return }
+        l2ConnectFailed = true
+        connectionLost = true   // остановить переподключение, лестницу, сторожей
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        diag?.add(["type": "connect-fail", "remote": remote ? 1 : 0,
+                   "ms": l2ConnectStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1])
+        L2Log.event("l2_call_connect_fail", ["remote": remote ? 1 : 0, "dir": callDirection == .outgoing ? "out" : "in"])
+        if !remote && callSeqId > 0 {
+            topic?.videoCall(event: "linia2-noconnect", seq: callSeqId, payload: nil)
+            l2SendSig(kind: "hangup", id: Linia2CallSigLogic.newId("hangup"), payload: .dict(["reason": .string("no-media")]), remember: false)
+            if ownsCall { topic?.videoCall(event: "hang-up", seq: callSeqId) }
+        }
+        playSoundEffect("call-end")
+        webRTCClient.linia2MuteAllForClose()
+        if ownsCall { Cache.callManager.failCallInProgress() }
+        stateLabel.text = linia2ScreenStatusText
+        stateLabel.textColor = linia2StatusColor
+        Linia2CallCenter.shared.refreshBanner()
+        UIAccessibility.post(notification: .announcement, argument: "Не удалось соединиться: нет связи")
+        l2ShowRetry()
+        // Экран сам закрывается через 30 с.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self = self, !self.closed else { return }
+            self.handleCallClose(remoteEnded: true)
+        }
+        if viewIfLoaded?.window == nil { UiUtils.showToast(message: "Не удалось соединиться: нет связи") }
+    }
+
+    private func l2ShowRetry() {
+        guard l2RetryButton == nil, isViewLoaded else { return }
+        let b = UIButton(type: .system)
+        b.setTitle("Перезвонить", for: .normal)
+        b.titleLabel?.font = .systemFont(ofSize: 17, weight: .semibold)
+        b.setTitleColor(Self.background, for: .normal)
+        b.backgroundColor = Self.mint
+        b.layer.cornerRadius = 24
+        b.accessibilityIdentifier = "l2.call.retry"
+        b.translatesAutoresizingMaskIntoConstraints = false
+        b.addTarget(self, action: #selector(l2RetryTapped), for: .touchUpInside)
+        view.addSubview(b)
+        NSLayoutConstraint.activate([
+            b.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            b.topAnchor.constraint(equalTo: stateLabel.bottomAnchor, constant: 20),
+            b.widthAnchor.constraint(equalToConstant: 200),
+            b.heightAnchor.constraint(equalToConstant: 48),
+        ])
+        l2RetryButton = b
+    }
+
+    @objc func l2RetryTapped() {
+        guard let name = topic?.name else { return }
+        let kind: Linia2Root.CallKind = isAudioOnlyCall ? .audio : .video
+        diag?.add(["type": "retry"])
+        handleCallClose(remoteEnded: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Linia2Root.openChat(name, call: kind) }
+    }
+
+    /// События linia2-* от собеседника (через Tinode).
+    func linia2InfoEvent(_ event: String, payload: JSONValue?) {
+        guard started, !closed else { return }
+        switch event {
+        case "linia2-offer-req":
+            diag?.add(["type": "sig", "via": "tinode", "kind": "offer-req", "dup": 0])
+            if callDirection == .outgoing { l2ResendOffer(reason: "offer-req") }
+        case "linia2-noconnect":
+            l2PeerNoMedia = true
+        case "linia2-peer-net":
+            var bad = false
+            if case .dict(let d)? = payload, let b = d["bad"] {
+                switch b {
+                case .int(let v): bad = v != 0
+                case .int64(let v): bad = v != 0
+                case .double(let v): bad = v != 0
+                case .bool(let v): bad = v
+                default: break
+                }
+            }
+            l2PeerBadUntil = bad ? Date().addingTimeInterval(35) : nil
+            stateLabel.text = linia2ScreenStatusText
+        case "linia2-away":
+            l2PeerBadUntil = Date().addingTimeInterval(35)
+            stateLabel.text = linia2ScreenStatusText
+        case "linia2-back":
+            l2PeerBadUntil = nil
+        default:
+            break
+        }
+    }
+
+    /// Сообщить собеседнику «у меня плохая связь / связь вернулась» (Tinode linia2-peer-net).
+    func l2NotifyPeerNet(bad: Bool) {
+        guard Linia2CallFlags.peerNetNotice, callSeqId > 0, bad != l2PeerNetSent else { return }
+        l2PeerNetSent = bad
+        topic?.videoCall(event: "linia2-peer-net", seq: callSeqId, payload: .dict(["bad": .int(bad ? 1 : 0)]))
+    }
+
+    /// Итог сигнализации — одним событием в диагностику.
+    func l2SigSummary() {
+        guard !l2SigStats.isEmpty || l2sigClient != nil else { return }
+        var ev: [String: Any] = ["type": "sig-sum"]
+        for (k, v) in l2SigStats { ev[k] = v }
+        if let c = l2sigClient { ev["srv_sent"] = c.sent; ev["srv_got"] = c.fetched; ev["srv_dead"] = c.dead ? 1 : 0 }
+        diag?.add(ev)
+    }
+
+    /// Статистика (раз в 1–2 с после ICE connected): «медиа идёт» по росту аудиобайт в обе стороны.
+    func l2MediaSample(rx: Double, tx: Double) {
+        guard !l2MediaOK, !closed, !l2ConnectFailed else { return }
+        let txExpected = !isMuted && !isHeld && !micDenied
+        if l2MediaFlow.sample(rx: rx, tx: tx, iceConnected: webRTCClient.iceIsConnected, txExpected: txExpected) {
+            l2MediaOK = true
+            diag?.add(["type": "media-ok", "rx": Int(rx), "tx": Int(tx),
+                       "ms": l2ConnectStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1])
+            linia2MediaArrived(force: true)
+        }
+    }
+
+    /// «Пик-пик» (два коротких сигнала 880 Гц) — на время переподключения.
+    func l2PlayBeep() {
+        if l2BeepPlayer == nil, let d = Self.l2BeepWav { l2BeepPlayer = try? AVAudioPlayer(data: d) }
+        l2BeepPlayer?.volume = 0.35
+        l2BeepPlayer?.currentTime = 0
+        l2BeepPlayer?.play()
+    }
+
+    static let l2BeepWav: Data? = {
+        let rate = 16000
+        var pcm: [Int16] = []
+        func tone(_ ms: Int) { for i in 0..<(rate * ms / 1000) { pcm.append(Int16(sin(Double(i) * 2 * .pi * 880 / Double(rate)) * 9000)) } }
+        func gap(_ ms: Int) { pcm += [Int16](repeating: 0, count: rate * ms / 1000) }
+        tone(110); gap(90); tone(110)
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        let bytes = UInt32(pcm.count * 2)
+        d.append("RIFF".data(using: .ascii)!); u32(36 + bytes); d.append("WAVE".data(using: .ascii)!)
+        d.append("fmt ".data(using: .ascii)!); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        d.append("data".data(using: .ascii)!); u32(bytes)
+        pcm.withUnsafeBufferPointer { d.append(Data(buffer: $0)) }
+        return d
+    }()
+
+    /// Качество (адаптация видео и звука) по замеру: bad/veryBad — пороги callBadNetRttMs / 5 %.
+    func l2AdaptMedia(rttMs: Double, loss: Double) {
+        guard !webRTCClient.isWebEngine, !closed else { return }
+        let lim = Linia2CallFlags.badRttMs, lossLim = Linia2CallFlags.badLossPct / 100
+        let bad = Linia2NetQuality.isBad(rttMs: rttMs, loss: loss, rttLimitMs: lim, lossLimit: lossLim)
+        let veryBad = Linia2NetQuality.isVeryBad(rttMs: rttMs, loss: loss, rttLimitMs: lim, lossLimit: lossLim)
+        // Звук: старт ~20 кбит/с; хорошая связь 10 с — до 32; плохая — 16.
+        if Linia2CallFlags.audioAdaptive {
+            if bad { l2GoodSince = nil } else if l2GoodSince == nil { l2GoodSince = Date() }
+            let start = Int(Linia2CallFlags.audioStartKbps * 1000)
+            let want = bad ? min(start, 16000) : ((l2GoodSince.map { Date().timeIntervalSince($0) >= 10 } ?? false) ? 32000 : start)
+            webRTCClient.linia2SetAudioMaxBitrate(want)
+        }
+        // Видео: ступени; при сильной деградации — выключить (звук важнее) с уведомлением.
+        guard Linia2CallFlags.videoAdaptive, !isAudioOnlyCall, cameraManager.isCapturing, !isHeld else { return }
+        guard let lvl = l2Video.update(bad: bad, veryBad: veryBad) else { return }
+        let wasOff = webRTCClient.l2VideoNetOff
+        webRTCClient.linia2ApplyVideoLevel(lvl)
+        diag?.add(["type": "video-level", "level": lvl.rawValue, "rtt": Int(rttMs), "loss": Int(loss * 100)])
+        if lvl == .off && !wasOff {
+            webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventMuted)
+            UiUtils.showToast(message: "Плохая связь — видео выключено, звук важнее")
+        } else if lvl != .off && wasOff {
+            webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventUnmuted)
+            UiUtils.showToast(message: "Связь улучшилась — видео снова включено")
+        }
+    }
+}
+
+// MARK: - LINIA2 (1025): исходящее видео (ступени) и потолок аудио
+extension WebRTCClient {
+    /// Ступень видео: формат камеры (adaptOutputFormat) + потолок битрейта/частоты кадров; .off — отправка видео остановлена.
+    func linia2ApplyVideoLevel(_ lvl: Linia2VideoAdapter.Level) {
+        guard web == nil else { return }
+        l2VideoLevel = lvl
+        l2VideoNetOff = lvl == .off
+        if lvl != .off { localVideoSource?.adaptOutputFormat(toWidth: lvl.width, height: lvl.height, fps: lvl.fps) }
+        guard let pc = localPeer else { return }
+        for s in pc.senders where s.track?.kind == "video" {
+            let p = s.parameters
+            guard !p.encodings.isEmpty else { continue }
+            for e in p.encodings {
+                e.isActive = lvl != .off
+                e.maxBitrateBps = NSNumber(value: lvl == .off ? Linia2VideoAdapter.Level.low.maxBitrate : lvl.maxBitrate)
+                e.maxFramerate = NSNumber(value: lvl == .off ? 12 : Int(lvl.fps))
+            }
+            s.parameters = p
+        }
+    }
+
+    /// Потолок битрейта аудио (бит/с) — RTCRtpSender parameters.
+    func linia2SetAudioMaxBitrate(_ bps: Int) {
+        guard web == nil, l2AudioMaxBps != bps, let pc = localPeer else { return }
+        l2AudioMaxBps = bps
+        for s in pc.senders where s.track?.kind == "audio" {
+            let p = s.parameters
+            guard !p.encodings.isEmpty else { continue }
+            for e in p.encodings { e.maxBitrateBps = NSNumber(value: bps) }
+            s.parameters = p
+        }
+        onDiagEvent?(["type": "audio-cap", "bps": bps])
     }
 }

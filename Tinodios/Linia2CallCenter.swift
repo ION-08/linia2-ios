@@ -581,7 +581,7 @@ enum Linia2CallSignaling {
     static func begin(topic: String, _ done: @escaping () -> Void) {
         assert(Thread.isMainThread)
         if enabled && Linia2CallLadder.isCellular { Tinode.linia2LpStickySeconds = 25 }
-        guard needSwitch() else { done(); return }
+        guard needSwitch() else { probeWsIfStuck(); done(); return }
         switched = true
         switching = true
         let t0 = Date()
@@ -632,12 +632,197 @@ enum Linia2CallSignaling {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { check() }
     }
 
+    /// LINIA2 (1025): звонок начинается на LP только потому, что LP запомнен как удачный маршрут, — параллельно (не трогая
+    /// живой LP) проверить WebSocket; работает — память маршрута сбросить, после звонка вернуться на WebSocket. Сигналы звонка
+    /// в любом случае идут и через call-sig. Выключить: features.callWsProbe=false.
+    private(set) static var returnToWsAfterCall = false
+    private static var wsProbing = false
+    static func probeWsIfStuck() {
+        guard Linia2CallFlags.wsProbe, !wsProbing, !(enabled && Linia2CallLadder.isCellular),
+              let st = Cache.tinode.linia2RouteStatus, st.connected, st.route.kind != .ws,
+              Linia2Transports.shared.isRememberedRoute(st.route),
+              let ws = Linia2Transports.shared.firstWsRoute else { return }
+        wsProbing = true
+        note(["type": "signaling", "state": "ws-probe", "from": st.route.id])
+        Linia2RouteProbe.probe(ws, apiKey: SharedUtils.linia2ApiKey, timeout: 5, holdSeconds: 6) { ok, proto in
+            DispatchQueue.main.async {
+                Linia2CallSignaling.wsProbing = false
+                Linia2CallSignaling.note(["type": "signaling", "state": "ws-probe-done", "ok": ok ? 1 : 0, "proto": proto ?? ""])
+                L2Log.event("l2_call_ws_probe", ["ok": ok ? 1 : 0])
+                guard ok else { return }
+                Linia2Transports.shared.forgetRememberedRoute()
+                Linia2CallSignaling.returnToWsAfterCall = true
+            }
+        }
+    }
+
     /// Звонок закончился: липкий опрос выключить, порядок маршрутов — как был (живое соединение не трогаем).
     static func end() {
+        if returnToWsAfterCall {
+            returnToWsAfterCall = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                guard Cache.callManager.callInProgress == nil, Linia2CallCenter.shared.active == nil,
+                      let st = Cache.tinode.linia2RouteStatus, st.connected, st.route.kind != .ws else { return }
+                L2Log.event("l2_call_ws_return")
+                DispatchQueue.global(qos: .utility).async { Cache.tinode.linia2ReturnToFirstRoute() }
+            }
+        }
         Tinode.linia2LpStickySeconds = 0
         guard switched else { return }
         switched = false
         Linia2Transports.shared.setCallPrefer(nil)
         DispatchQueue.global(qos: .utility).async { Cache.tinode.linia2RefreshRoutes() }
     }
+}
+
+// MARK: - LINIA2 (1025): сигнализация звонка v2 — резерв через сервер (/invite/api/call-sig)
+//
+// Контракт — /opt/linia2/CONTRACTS.md «Сигнализация звонка v2 (1025)». Сигналы звонка (offer/answer/кандидаты/accept/
+// offer-req/hangup) уходят ОДНОВРЕМЕННО через Tinode и сюда (один id; Tinode-копия — поле l2id), читаются отсюда опросом
+// (fetch since=next). Это HTTP с повторами (Linia2API.send: h3 на хост рабочего маршрута, затем основной адрес) —
+// сигналы доходят, даже когда long-polling/WebSocket Tinode теряет запросы. Сервер недоступен (404/5xx/сеть) — молча
+// только Tinode. Флаги: features.callSigServer (true), features.callSigFetchOnAccept (true).
+final class Linia2CallSig {
+    static var enabled: Bool {
+        !Linia2TestHook.sigOff && Linia2Config.shared.feature("callSigServer", default: true)
+    }
+    static var fetchOnAccept: Bool { Linia2Config.shared.feature("callSigFetchOnAccept", default: true) }
+
+    let topic: String
+    var seq: Int
+    /// Пришёл сигнал собеседника (главный поток).
+    var onItem: ((Linia2CallSigLogic.Item) -> Void)?
+    /// Диагностика (главный поток).
+    var onDiag: (([String: Any]) -> Void)?
+    private var next = 0
+    private var fetching = false
+    private var lastFetchAt = Date.distantPast
+    private var backoffUntil = Date.distantPast
+    /// Сервер ответил 404/401/403 — для этого звонка call-sig выключен.
+    private(set) var dead = false
+    private var sendFailures = 0
+    private var pendingCands: [[String: Any]] = []
+    private var candTimerArmed = false
+    private(set) var sent = 0
+    private(set) var fetched = 0
+
+    init(topic: String, seq: Int) {
+        self.topic = topic
+        self.seq = seq
+    }
+
+    private var token: String? {
+        let t = Cache.tinode.authToken ?? SharedUtils.getAuthToken()
+        return (t?.isEmpty ?? true) ? nil : t
+    }
+
+    /// Отправить сигнал (кандидаты — пачкой раз в 150 мс). Ошибки — не больше 2 повторов (в Linia2API.send).
+    func send(kind: String, id: String, payload: [String: Any]) {
+        assert(Thread.isMainThread)
+        guard !dead, seq > 0 else { return }
+        if kind == "cand" {
+            pendingCands.append(["kind": kind, "id": id, "payload": payload])
+            if !candTimerArmed {
+                candTimerArmed = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.flushCands() }
+            }
+            return
+        }
+        // Кандидаты, накопленные до offer/answer, — вместе с ним (порядок важен меньше, чем скорость).
+        var items: [[String: Any]] = [["kind": kind, "id": id, "payload": payload]]
+        if !pendingCands.isEmpty { items += pendingCands; pendingCands = [] }
+        post(items)
+    }
+
+    private func flushCands() {
+        candTimerArmed = false
+        guard !pendingCands.isEmpty else { return }
+        let batch = Array(pendingCands.prefix(30))
+        pendingCands.removeFirst(batch.count)
+        post(batch)
+        if !pendingCands.isEmpty { flushCands() }
+    }
+
+    private func post(_ items: [[String: Any]]) {
+        guard let token = token, !dead else { return }
+        let body: [String: Any] = items.count == 1
+            ? ["topic": topic, "seq": seq, "kind": items[0]["kind"]!, "id": items[0]["id"]!, "payload": items[0]["payload"]!]
+            : ["topic": topic, "seq": seq, "items": items]
+        sent += items.count
+        let kinds = items.map { ($0["kind"] as? String) ?? "" }
+        Linia2API.post("call-sig", body, token: token) { [weak self] status, json in
+            guard let self = self else { return }
+            if status == 404 || status == 401 || status == 403 { self.markDead(status) ; return }
+            if status != 200 {
+                self.sendFailures += 1
+                if self.sendFailures <= 3 { self.onDiag?(["type": "sig-err", "op": "send", "http": status, "kind": kinds.first ?? ""]) }
+                if status == 429, let ms = (json?["retry_ms"] as? NSNumber)?.doubleValue {
+                    self.backoffUntil = Date().addingTimeInterval(ms / 1000)
+                }
+            }
+        }
+    }
+
+    private func markDead(_ status: Int) {
+        guard !dead else { return }
+        dead = true
+        onDiag?(["type": "sig-err", "op": "off", "http": status])
+    }
+
+    /// Прочитать сигналы собеседника (не чаще minInterval; один запрос за раз).
+    func fetch(minInterval: TimeInterval = 0.8) {
+        assert(Thread.isMainThread)
+        guard !dead, seq > 0, !fetching, Date() >= backoffUntil,
+              Date().timeIntervalSince(lastFetchAt) >= minInterval, let token = token else { return }
+        fetching = true
+        lastFetchAt = Date()
+        let body: [String: Any] = ["action": "fetch", "topic": topic, "seq": seq, "since": next, "wait": 0]
+        Linia2API.post("call-sig", body, token: token) { [weak self] status, json in
+            guard let self = self else { return }
+            self.fetching = false
+            if status == 404 || status == 401 || status == 403 { self.markDead(status); return }
+            if status == 429 {
+                let ms = (json?["retry_ms"] as? NSNumber)?.doubleValue ?? 2000
+                self.backoffUntil = Date().addingTimeInterval(ms / 1000)
+                return
+            }
+            guard status == 200 else { return }
+            let r = Linia2CallSigLogic.parseFetch(json)
+            if let n = r.next, n > self.next { self.next = n }
+            self.fetched += r.items.count
+            for it in r.items { self.onItem?(it) }
+        }
+    }
+}
+
+/// LINIA2 (1025): флаги звонков из app-config (features.*) — всё новое выключается без сборки.
+enum Linia2CallFlags {
+    private static func f(_ k: String, _ d: Bool) -> Bool { Linia2Config.shared.feature(k, default: d) }
+    private static func n(_ k: String) -> Double? { Linia2Config.shared.number("features", k) }
+    /// «Соединено»/таймер — только когда растут аудиобайты в обе стороны; 15 с без этого — «Не удалось соединиться».
+    static var timerOnMedia: Bool { f("callTimerOnMedia", true) }
+    /// Старое поведение 1024: нет offer 6 с после accept — переподключить сигнализацию (по умолчанию выключено).
+    static var noOfferReconnect: Bool { f("callNoOfferReconnect", false) }
+    static var audioWatchdog: Bool { f("callAudioWatchdog", true) }
+    static var badRttMs: Double { max(100, n("callBadNetRttMs") ?? 400) }
+    static var badLossPct: Double { max(1, n("callBadNetLossPct") ?? 5) }
+    /// Окно оценки потерь (с); «Плохая связь» — если плохо 2 окна подряд.
+    static var badWindowSec: TimeInterval { min(15, max(2, n("callBadNetWindowSec") ?? 5)) }
+    /// Секунды от «Принять»/«accepted» до «Не удалось соединиться» (в автотестах — 40, кроме -l2-test-no-media).
+    static var connectFailSeconds: TimeInterval {
+        if Linia2TestHook.enabled && !Linia2TestHook.noMedia { return 40 }
+        return min(60, max(8, n("callConnectFailSec") ?? 15))
+    }
+    /// Сотовая сеть: нет медиа через N с после ответа — ICE restart только через TURN (relay).
+    static var cellRelayRestart: Bool { f("callCellRelayRestart", true) }
+    static var cellRelayAfter: TimeInterval { min(10, max(2, n("callCellRelayAfterSec") ?? 3.5)) }
+    static var audioAdaptive: Bool { f("callAudioAdaptive", true) }
+    static var audioStartKbps: Double { min(40, max(12, n("callAudioStartKbps") ?? 20)) }
+    static var videoAdaptive: Bool { f("callVideoAdaptive", true) }
+    static var reconnectBeeps: Bool { f("callReconnectBeeps", true) }
+    static var peerNetNotice: Bool { f("callPeerNetNotice", true) }
+    /// Гудки у звонящего — только после «ringing» (вызов дошёл до собеседника).
+    static var ringbackOnDelivery: Bool { f("callRingbackOnDelivery", true) }
+    /// Начало звонка на LP по памяти маршрута — параллельно проверить WebSocket (после звонка — вернуться на него).
+    static var wsProbe: Bool { f("callWsProbe", true) }
 }

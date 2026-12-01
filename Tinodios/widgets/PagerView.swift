@@ -94,7 +94,11 @@ public class PagerView: UIView, UICollectionViewDelegateFlowLayout, UICollection
 
     // MARK: - Delegate
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        let page = Int(self.collectionView.contentOffset.x / self.collectionView.frame.size.width)
+        // LINIA2 (1025): ширина 0 (экран уходит в фон / ещё не разложен) — Int(NaN/∞) = вылет SIGTRAP.
+        let w = self.collectionView.frame.size.width
+        let x = self.collectionView.contentOffset.x / w
+        guard w > 0, x.isFinite else { return }
+        let page = Int(x)
 
         self.delegate?.didSelectPage(index: page)
     }

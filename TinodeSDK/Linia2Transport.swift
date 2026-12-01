@@ -207,6 +207,24 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     /// sid в течение этого числа секунд (сессия long-polling на сервере живёт ~70 с без опроса, и звонок, привязанный
     /// к ней, не завершается сервером при смене сети / короткой потере связи). 0 — как раньше (3 повтора).
     static var linia2StickySeconds: TimeInterval = 0
+    /// LINIA2 (1025, «как WhatsApp»; Free/роуминг: запросы опроса по QUIC пропадали на 14–73 с, затем новая сессия и «офлайн»):
+    ///  • опрос обрывается клиентом через linia2PollTimeoutS (25) и сразу повторяется с тем же sid (сервер держит опрос ~49,5 с);
+    ///  • keepalive: нет данных linia2KeepaliveS (12) — лёгкий запрос с ответом ({leave} несуществующего топика → ответ с id);
+    ///    ответа нет 8 с (или нет ответа 8 с после отправки запроса, ждущего ответа) — сразу новый опрос, не ждать таймаута;
+    ///  • отправка — таймаут 8 с: {note} — без повтора, {pub} — без повтора (ответ придёт опросом), остальное — 1 повтор;
+    ///  • ошибки опроса — повтор через 1 с тем же sid, пока сессия жива (данные были < linia2SessionAliveS = 60 с назад;
+    ///    сервер держит сессию ~70 с без опроса); 403/404/410 — новая сессия;
+    ///  • QUIC: 2 запроса подряд по h3 без ответа — дальше h2 (assumesHTTP3Capable=false) на том же адресе;
+    ///  • события lp-timeout / lp-retry / lp-h2-fallback — в журнал запуска и call_diag.
+    /// Флаги (features.*): lpResilient (true — выкл. = прежнее поведение), lpPollTimeoutS (25), lpKeepaliveS (12; 0 — выкл.),
+    /// lpH3FallbackH2 (true). Задаются приложением (Linia2Transports.rebuild).
+    static var linia2Resilient = true
+    static var linia2PollTimeoutS: TimeInterval = 25
+    static var linia2KeepaliveS: TimeInterval = 12
+    static var linia2H3FallbackH2 = true
+    static let kReplyWait: TimeInterval = 8
+    static let kSessionAliveS: TimeInterval = 60
+    static let kKeepalivePrefix = "l2ka-"
 
     let http3: Bool
     private var delegate: WebSocketConnectionDelegate?
@@ -242,6 +260,22 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     private var finished = false
     private var opened: Date?
     private var bytesIn = 0
+    // LINIA2 (1025): устойчивый опрос (только на очереди q).
+    private var sendSession: URLSession?
+    private var pollTask: URLSessionDataTask?
+    private var pollToken = 0
+    private var lastRxAt = Date()
+    private var kaSeq = 0
+    private var kaPending: (id: String, at: Date)?
+    private var lastKaAt = Date.distantPast
+    private var replyWaitSince: Date?
+    private var h3Fails = 0
+    private var useH2 = false
+    private var watchdog: DispatchSourceTimer?
+    private var resilient: Bool { Self.linia2Resilient }
+    private var pollTimeout: TimeInterval { resilient ? min(75, max(10, Self.linia2PollTimeoutS)) : Self.kPollTimeout }
+    private var sendTimeout: TimeInterval { resilient ? 8 : Self.kSendTimeout }
+    private var protoNow: String { useH2 ? "h2" : (http3 ? "h3" : "h2") }
 
     init(http3: Bool, delegate: WebSocketConnectionDelegate?) {
         self.http3 = http3
@@ -264,14 +298,28 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
             self.finished = false
             self.opened = nil
             self.bytesIn = 0
+            self.useH2 = false
+            self.h3Fails = 0
+            self.kaPending = nil
+            self.replyWaitSince = nil
+            self.lastRxAt = Date()
             let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = Self.kPollTimeout
-            cfg.timeoutIntervalForResource = Self.kPollTimeout + 15
+            cfg.timeoutIntervalForRequest = self.pollTimeout
+            cfg.timeoutIntervalForResource = self.pollTimeout + 15
             cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
             cfg.urlCache = nil
             cfg.httpMaximumConnectionsPerHost = 4
             cfg.waitsForConnectivity = false
             self.session = URLSession(configuration: cfg, delegate: self, delegateQueue: self.opQueue)
+            // LINIA2 (1025): отправка — своя сессия (свои соединения: зависший опрос не держит отправку).
+            let scfg = URLSessionConfiguration.default
+            scfg.timeoutIntervalForRequest = self.sendTimeout
+            scfg.timeoutIntervalForResource = self.sendTimeout + 10
+            scfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+            scfg.urlCache = nil
+            scfg.httpMaximumConnectionsPerHost = 2
+            scfg.waitsForConnectivity = false
+            self.sendSession = self.resilient ? URLSession(configuration: scfg, delegate: self, delegateQueue: self.opQueue) : nil
             self.lock.lock(); self.connectingSinceValue = Date(); self.protoValue = nil; self.lock.unlock()
             self.set(state: .connecting)
             Tinode.linia2Event?("lp-connect", ["t": self.name, "host": url.host ?? ""])
@@ -282,6 +330,11 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     private func teardown() {
         session?.invalidateAndCancel()
         session = nil
+        sendSession?.invalidateAndCancel()
+        sendSession = nil
+        pollTask = nil
+        watchdog?.cancel()
+        watchdog = nil
     }
 
     private func request(sid: String?, body: Data?) -> URLRequest? {
@@ -292,8 +345,8 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
         guard let u = c.url else { return nil }
         let isPoll = sid != nil && body == nil
         var r = URLRequest(url: u, cachePolicy: .reloadIgnoringLocalCacheData,
-                           timeoutInterval: isPoll ? Self.kPollTimeout : Self.kSendTimeout)
-        r.assumesHTTP3Capable = http3
+                           timeoutInterval: isPoll ? pollTimeout : (sid == nil ? Self.kSendTimeout : sendTimeout))
+        r.assumesHTTP3Capable = http3 && !useH2
         r.setValue(apiKey, forHTTPHeaderField: "X-Tinode-APIKey")
         r.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         if !isPoll {
@@ -331,13 +384,16 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
             self.set(state: .open)
             Tinode.linia2Event?("lp-open", ["t": self.name, "ms": Int(Date().timeIntervalSince(self.connectingSince ?? Date()) * 1000),
                                             "proto": self.linia2NetProtocol ?? ""])
+            self.lastRxAt = Date()
             self.delegate?.onConnected(connection: self)
             self.poll(g)
             self.pumpSend(g)
+            if self.resilient { self.startWatchdog(g) }
         }.resume()
     }
 
     private func poll(_ g: Int) {
+        if resilient { pollResilient(g); return }
         guard g == gen, let s = session, let req = request(sid: sid, body: nil) else { return }
         s.dataTask(with: req) { [weak self] d, resp, err in
             guard let self = self, g == self.gen else { return }
@@ -402,7 +458,7 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
 
     /// Отправка строго по одной (порядок сообщений сохраняется).
     private func pumpSend(_ g: Int, retried: Int = 0) {
-        guard g == gen, !sending, state == .open, !outbox.isEmpty, let s = session else { return }
+        guard g == gen, !sending, state == .open, !outbox.isEmpty, let s = sendSession ?? session else { return }
         let body = outbox.removeFirst()
         guard let req = request(sid: sid, body: body) else { return }
         sending = true
@@ -411,6 +467,10 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
         s.dataTask(with: req) { [weak self] _, resp, err in
             guard let self = self, g == self.gen else { return }
             self.sending = false
+            if self.resilient, self.sendDoneResilient(g, body: body, lossy: lossy, err: err as NSError?, status: Self.status(resp),
+                                                      retried: retried) {
+                return
+            }
             if lossy, err != nil || !(200..<300).contains(Self.status(resp)) {
                 Tinode.linia2Event?("lp-note-drop", ["t": self.name, "code": (err as NSError?)?.code ?? Self.status(resp)])
                 self.pumpSend(g)
@@ -438,6 +498,188 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
             }
             self.pumpSend(g)
         }.resume()
+    }
+
+    // MARK: LINIA2 (1025): устойчивый опрос
+
+    private func event(_ name: String, _ extra: [String: Any]) {
+        var e = extra
+        e["t"] = self.name
+        e["proto"] = protoNow
+        Tinode.linia2Event?(name, e)
+    }
+
+    private func noteH3Fail(_ why: String) {
+        guard http3, Self.linia2H3FallbackH2, !useH2 else { return }
+        h3Fails += 1
+        if h3Fails >= 2 {
+            useH2 = true
+            event("lp-h2-fallback", ["why": why])
+        }
+    }
+
+    private func gotData() {
+        lastRxAt = Date()
+        replyWaitSince = nil
+        h3Fails = 0
+        lock.lock(); lastPollOKValue = Date(); lock.unlock()
+    }
+
+    /// Новый опрос сейчас же (прежний отменяется; его ответ игнорируется).
+    private func restartPoll(_ g: Int, why: String) {
+        guard g == gen, state == .open else { return }
+        event("lp-retry", ["why": why, "silent_s": Int(Date().timeIntervalSince(lastRxAt))])
+        pollFails += 1
+        pollResilient(g)
+    }
+
+    private func pollResilient(_ g: Int) {
+        guard g == gen, let s = session, let req = request(sid: sid, body: nil) else { return }
+        pollToken += 1
+        let token = pollToken
+        pollTask?.cancel()
+        let task = s.dataTask(with: req) { [weak self] d, resp, err in
+            guard let self = self, g == self.gen, token == self.pollToken else { return }
+            self.pollTask = nil
+            if let e = err as NSError? {
+                if Date().timeIntervalSince(self.lastRxAt) > Self.kSessionAliveS {
+                    self.fail(code: e.code, desc: e.localizedDescription, stage: "poll", server: false)
+                    return
+                }
+                if e.code == NSURLErrorTimedOut {
+                    // Опрос без ответа pollTimeout с (сервер ответил бы пустым телом через ~49,5 с) — сразу новый.
+                    if Self.linia2KeepaliveS > 0 {
+                        self.event("lp-timeout", ["kind": "poll", "s": Int(self.pollTimeout)])
+                        self.noteH3Fail("poll-timeout")
+                    } else {
+                        self.lastRxAt = Date()   // без keepalive молчание опроса — норма
+                    }
+                    self.pollResilient(g)
+                    return
+                }
+                self.pollFails += 1
+                if self.pollFails <= 3 || self.pollFails % 10 == 0 { self.event("lp-retry", ["why": "poll-err", "code": e.code, "n": self.pollFails]) }
+                self.q.asyncAfter(deadline: .now() + 1) { if token == self.pollToken { self.pollResilient(g) } }
+                return
+            }
+            let st = Self.status(resp)
+            switch st {
+            case 200:
+                self.pollFails = 0
+                self.pollFailSince = nil
+                self.gotData()
+                if let d = d, !d.isEmpty {
+                    self.bytesIn += d.count
+                    for text in Linia2TransportPlan.splitMessages(d) {
+                        guard g == self.gen else { return }
+                        // Ответ на наш keepalive — не для Tinode.
+                        if text.contains("\"" + Self.kKeepalivePrefix) {
+                            self.kaPending = nil
+                            continue
+                        }
+                        self.delegate?.onMessage(connection: self, text: text)
+                    }
+                }
+                self.pollResilient(g)
+            case 403, 404, 410:
+                self.fail(code: st, desc: "session expired (HTTP \(st))", stage: "poll", server: true)
+            default:
+                if Date().timeIntervalSince(self.lastRxAt) > Self.kSessionAliveS {
+                    self.fail(code: st, desc: "poll: HTTP \(st)", stage: "poll", server: true)
+                    return
+                }
+                self.pollFails += 1
+                self.event("lp-retry", ["why": "poll-http", "http": st, "n": self.pollFails])
+                self.q.asyncAfter(deadline: .now() + 1) { if token == self.pollToken { self.pollResilient(g) } }
+            }
+        }
+        pollTask = task
+        task.resume()
+    }
+
+    /// Раз в 2 с: keepalive, «ответ не пришёл за 8 с» → новый опрос, сессия мертва > 60 с → новая сессия.
+    private func startWatchdog(_ g: Int) {
+        watchdog?.cancel()
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(300))
+        t.setEventHandler { [weak self] in self?.watchdogTick(g) }
+        watchdog = t
+        t.resume()
+    }
+
+    private func watchdogTick(_ g: Int) {
+        guard g == gen else { return }
+        guard !finished, state == .open else { watchdog?.cancel(); watchdog = nil; return }
+        let now = Date()
+        let silent = now.timeIntervalSince(lastRxAt)
+        if silent > Self.kSessionAliveS {
+            fail(code: NSURLErrorTimedOut, desc: "long-poll silent \(Int(silent)) s", stage: "stall", server: false)
+            return
+        }
+        if let ka = kaPending, now.timeIntervalSince(ka.at) > Self.kReplyWait {
+            kaPending = nil
+            event("lp-timeout", ["kind": "keepalive", "silent_s": Int(silent)])
+            noteH3Fail("ka-timeout")
+            restartPoll(g, why: "ka-timeout")
+            return
+        }
+        if let w = replyWaitSince, now.timeIntervalSince(w) > Self.kReplyWait {
+            replyWaitSince = nil
+            event("lp-timeout", ["kind": "reply", "silent_s": Int(silent)])
+            noteH3Fail("reply-timeout")
+            restartPoll(g, why: "reply-timeout")
+            return
+        }
+        let ka = Self.linia2KeepaliveS
+        if ka > 0, kaPending == nil, silent >= ka, now.timeIntervalSince(lastKaAt) >= ka {
+            kaSeq += 1
+            lastKaAt = now
+            let id = Self.kKeepalivePrefix + String(kaSeq)
+            kaPending = (id, now)
+            // {leave} топика, к которому сессия не подключена: сервер сразу отвечает (304 / ошибка) с этим id, без БД.
+            let body = "{\"leave\":{\"id\":\"\(id)\",\"topic\":\"grpL2keepalive\"}}"
+            outbox.append(Data(body.utf8))
+            pumpSend(g)
+        }
+    }
+
+    /// Итог отправки (устойчивый режим). true — обработано здесь.
+    private func sendDoneResilient(_ g: Int, body: Data, lossy: Bool, err: NSError?, status: Int, retried: Int) -> Bool {
+        let isKa = body.range(of: Data(Self.kKeepalivePrefix.utf8)) != nil
+        if err == nil && (200..<300).contains(status) {
+            if !lossy && !isKa && replyWaitSince == nil { replyWaitSince = Date() }
+            pumpSend(g)
+            return true
+        }
+        if lossy || isKa {
+            if isKa { kaPending = nil }
+            event("lp-retry", ["why": "send-drop", "code": err?.code ?? status, "ka": isKa ? 1 : 0])
+            pumpSend(g)
+            return true
+        }
+        if status == 403 || status == 404 || status == 410 { return false }   // сессии нет — как раньше (обрыв)
+        if let e = err, e.code == NSURLErrorTimedOut {
+            noteH3Fail("send-timeout")
+            event("lp-timeout", ["kind": "send", "s": Int(sendTimeout)])
+            // {pub}: сервер мог получить — ответ придёт опросом; повтор задвоил бы сообщение.
+            let isPub = body.range(of: Data("\"pub\"".utf8)) != nil
+            if !isPub && retried < 1 {
+                outbox.insert(body, at: 0)
+                pumpSend(g, retried: retried + 1)
+            } else {
+                pumpSend(g)
+            }
+            restartPoll(g, why: "send-timeout")
+            return true
+        }
+        if Date().timeIntervalSince(lastRxAt) < Self.kSessionAliveS, retried < 3 {
+            // Сеть/сервер недоступны — тем же sid через 1,5 с (сессия на сервере жива).
+            event("lp-retry", ["why": "send-err", "code": err?.code ?? status, "n": retried + 1])
+            outbox.insert(body, at: 0)
+            q.asyncAfter(deadline: .now() + 1.5) { self.pumpSend(g, retried: retried + 1) }
+            return true
+        }
+        return false
     }
 
     private func fail(code: Int, desc: String, stage: String, server: Bool) {
@@ -470,7 +712,9 @@ final class Linia2LongPoll: NSObject, Linia2Transport, URLSessionTaskDelegate {
     /// Живость: опрос отвечал недавно (сервер отвечает не реже ~50 с).
     func linia2Ping(timeout: TimeInterval, done: @escaping (Bool) -> Void) {
         lock.lock(); let last = lastPollOKValue; let st = stateValue; lock.unlock()
-        let ok = st == .open && (Date().timeIntervalSince(last) < 65 || Date().timeIntervalSince(connectingSince ?? .distantPast) < 65)
+        // LINIA2 (1025): с keepalive данные приходят не реже ~12 с — молчание дольше 30 с уже плохой знак.
+        let limit: TimeInterval = Self.linia2Resilient && Self.linia2KeepaliveS > 0 ? 30 : 65
+        let ok = st == .open && (Date().timeIntervalSince(last) < limit || Date().timeIntervalSince(connectingSince ?? .distantPast) < limit)
         done(ok)
     }
 
@@ -687,5 +931,238 @@ public enum Linia2IceLadder {
             }
         }
         return all.filter { self.stage(of: $0, mainHosts: mainHosts, ruHosts: ruHosts) == stage }
+    }
+}
+
+// MARK: - LINIA2 (1025): сигнализация звонка v2 (резерв через /invite/api/call-sig) и правила медиа — чистая логика
+//
+// Контракт — /opt/linia2/CONTRACTS.md, «Сигнализация звонка v2 (1025)». Здесь — то, что проверяется юнит-тестами:
+// id сигналов и отбрасывание дублей (Tinode-копия несёт тот же id в поле l2id), разбор ответа fetch, ufrag кандидата,
+// «медиа идёт» (растут входящие И исходящие аудиобайты два замера подряд), «Плохая связь» (RTT / потери за 5 с),
+// ступени видео (360p/15 → ниже → выкл.; звук важнее).
+public enum Linia2CallSigLogic {
+    /// Новый id сигнала: «o-…» offer, «a-…» answer, «c-…» кандидат, «h-…» hangup, «ac-…» accept, «r-…» offer-req.
+    public static func newId(_ kind: String) -> String {
+        let p: String
+        switch kind {
+        case "offer": p = "o"
+        case "answer": p = "a"
+        case "cand": p = "c"
+        case "hangup": p = "h"
+        case "accept": p = "ac"
+        case "offer-req": p = "r"
+        default: p = "x"
+        }
+        let chars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        return p + "-" + String((0..<12).map { _ in chars[Int.random(in: 0..<chars.count)] })
+    }
+
+    /// JSONValue → объект для JSONSerialization.
+    public static func any(_ v: JSONValue) -> Any {
+        switch v {
+        case .string(let s): return s
+        case .int(let i): return i
+        case .int64(let i): return i
+        case .double(let d): return d
+        case .bool(let b): return b
+        case .dict(let d): return d.mapValues { any($0) }
+        case .array(let a): return a.map { any($0) }
+        case .bytes(let b): return b.base64EncodedString()
+        case .null: return NSNull()
+        }
+    }
+
+    /// Объект JSONSerialization → JSONValue (числа: целые — int, остальные — double; NSNumber-логическое — bool).
+    public static func jsonValue(_ a: Any) -> JSONValue? {
+        switch a {
+        case let s as String: return .string(s)
+        case let n as NSNumber:
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return .bool(n.boolValue) }
+            if CFNumberIsFloatType(n as CFNumber) { return .double(n.doubleValue) }
+            return .int(n.intValue)
+        case let d as [String: Any]:
+            var out: [String: JSONValue] = [:]
+            for (k, v) in d { if let j = jsonValue(v) { out[k] = j } }
+            return .dict(out)
+        case let arr as [Any]: return .array(arr.compactMap { jsonValue($0) })
+        case is NSNull: return .null
+        default: return nil
+        }
+    }
+
+    /// Сигнал из ответа fetch.
+    public struct Item: Equatable {
+        public let n: Int
+        public let id: String
+        public let kind: String
+        public let payload: [String: JSONValue]
+        public init(n: Int, id: String, kind: String, payload: [String: JSONValue]) {
+            self.n = n; self.id = id; self.kind = kind; self.payload = payload
+        }
+    }
+
+    /// {"ok":true,"items":[{n,id,kind,from,t,payload}],"next":N} → сигналы по возрастанию n и курсор.
+    /// Записи без id/kind пропускаются; next нет — максимум n.
+    public static func parseFetch(_ json: [String: Any]?) -> (items: [Item], next: Int?) {
+        guard let json = json else { return ([], nil) }
+        var out: [Item] = []
+        for raw in (json["items"] as? [Any]) ?? [] {
+            guard let e = raw as? [String: Any], let id = e["id"] as? String, !id.isEmpty,
+                  let kind = e["kind"] as? String, !kind.isEmpty else { continue }
+            let n = (e["n"] as? NSNumber)?.intValue ?? 0
+            var payload: [String: JSONValue] = [:]
+            if let p = e["payload"], case .dict(let d)? = jsonValue(p) { payload = d }
+            out.append(Item(n: n, id: id, kind: kind, payload: payload))
+        }
+        out.sort { $0.n < $1.n }
+        var next = (json["next"] as? NSNumber)?.intValue
+        if next == nil, let m = out.map({ $0.n }).max(), m > 0 { next = m }
+        return (out, next)
+    }
+
+    /// ufrag кандидата: поле usernameFragment или « ufrag X» в строке candidate.
+    public static func candidateUfrag(_ d: [String: JSONValue]) -> String? {
+        if case .string(let u)? = d["usernameFragment"], !u.isEmpty { return u }
+        guard case .string(let c)? = d["candidate"] else { return nil }
+        let t = c.split(separator: " ").map(String.init)
+        if let i = t.firstIndex(of: "ufrag"), i + 1 < t.count { return t[i + 1] }
+        return nil
+    }
+
+    /// Полный ufrag из SDP (a=ice-ufrag:).
+    public static func sdpUfrag(_ sdp: String) -> String? {
+        for line in sdp.components(separatedBy: "\n") where line.hasPrefix("a=ice-ufrag:") {
+            let u = line.dropFirst("a=ice-ufrag:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            return u.isEmpty ? nil : u
+        }
+        return nil
+    }
+
+    /// Кандидат прошлого ICE (ufrag одного из прежних описаний собеседника, не текущего) — отбросить.
+    public static func isStaleCandidate(ufrag: String?, current: String?, previous: Set<String>) -> Bool {
+        guard let u = ufrag, !u.isEmpty else { return false }
+        if let c = current, c == u { return false }
+        return previous.contains(u)
+    }
+}
+
+/// Увиденные id сигналов (оба пути) — 60 с.
+public final class Linia2SeenIds {
+    private var seen: [String: Date] = [:]
+    private let ttl: TimeInterval
+    private let lock = NSLock()
+    public init(ttl: TimeInterval = 60) { self.ttl = ttl }
+
+    /// true — id встречается впервые (обработать); false — дубль.
+    public func firstTime(_ id: String, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if seen.count > 400 { seen = seen.filter { now.timeIntervalSince($0.value) < ttl } }
+        if let t = seen[id], now.timeIntervalSince(t) < ttl { return false }
+        seen[id] = now
+        return true
+    }
+    public func contains(_ id: String, now: Date = Date()) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return seen[id].map { now.timeIntervalSince($0) < ttl } ?? false
+    }
+}
+
+/// «Медиа идёт» — ICE connected и растут входящие И исходящие аудиобайты два замера подряд (исходящие не нужны,
+/// если отправка и не ожидается: микрофон выключен/запрещён, удержание).
+public struct Linia2MediaFlow {
+    public private(set) var ok = false
+    private var prevRx: Double = -1
+    private var prevTx: Double = -1
+    private var streak = 0
+    public static let need = 2
+    public init() {}
+
+    /// Замер статистики; true — медиа только что пошло (один раз).
+    public mutating func sample(rx: Double, tx: Double, iceConnected: Bool, txExpected: Bool) -> Bool {
+        defer { prevRx = rx; prevTx = tx }
+        guard !ok else { return false }
+        guard iceConnected, prevRx >= 0 else { streak = 0; return false }
+        // Тот же замер (статистика движка WKWebView обновляется раз в 2 с) — не новый: не считать и не сбрасывать.
+        if rx == prevRx && tx == prevTx { return false }
+        let rxGrew = rx > prevRx
+        let txGrew = tx > prevTx || !txExpected
+        streak = (rxGrew && txGrew) ? streak + 1 : 0
+        if streak >= Self.need { ok = true; return true }
+        return false
+    }
+}
+
+/// Потери входящего аудио за окно (по умолчанию 5 с): Δlost / (Δlost + Δreceived).
+public struct Linia2LossWindow {
+    private var samples: [(t: Date, lost: Double, recv: Double)] = []
+    private let window: TimeInterval
+    public init(window: TimeInterval = 5) { self.window = window }
+
+    public mutating func add(lost: Double, received: Double, now: Date = Date()) -> Double {
+        samples.append((now, lost, received))
+        // Самый старый замер окна — не старше window (но хотя бы один предыдущий).
+        while samples.count > 2, now.timeIntervalSince(samples[1].t) >= window { samples.removeFirst() }
+        guard let first = samples.first, samples.count >= 2 else { return 0 }
+        let dl = max(0, lost - first.lost), dr = max(0, received - first.recv)
+        return dl + dr > 0 ? dl / (dl + dr) : 0
+    }
+}
+
+public enum Linia2NetQuality {
+    /// «Плохая связь»: RTT > rttLimitMs или потери > lossLimit (доля).
+    public static func isBad(rttMs: Double, loss: Double, rttLimitMs: Double = 400, lossLimit: Double = 0.05) -> Bool {
+        rttMs > rttLimitMs || loss > lossLimit
+    }
+    /// «Очень плохая» — повод выключить видео: RTT > 2,5 порога или потери > 3 порогов.
+    public static func isVeryBad(rttMs: Double, loss: Double, rttLimitMs: Double = 400, lossLimit: Double = 0.05) -> Bool {
+        rttMs > rttLimitMs * 2.5 || loss > lossLimit * 3
+    }
+}
+
+/// Ступени исходящего видео: off (выключено из-за сети, звук важнее) → low 320×180/12 → start 640×360/15 → high 1280×720/24.
+/// Старт — start (360p/15). Плохая связь 4 с — на ступень ниже; очень плохая 6 с на low — off; хорошая 15 с — выше.
+public struct Linia2VideoAdapter {
+    public enum Level: Int, Comparable {
+        case off = 0, low, start, high
+        public static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
+        public var width: Int32 { self == .high ? 1280 : (self == .start ? 640 : 320) }
+        public var height: Int32 { self == .high ? 720 : (self == .start ? 360 : 180) }
+        public var fps: Int32 { self == .high ? 24 : (self == .start ? 15 : 12) }
+        public var maxBitrate: Int { self == .high ? 1_500_000 : (self == .start ? 500_000 : 150_000) }
+    }
+    public private(set) var level: Level = .start
+    private var badSince: Date?
+    private var veryBadSince: Date?
+    private var goodSince: Date?
+    public var downAfter: TimeInterval = 4
+    public var offAfter: TimeInterval = 6
+    public var upAfter: TimeInterval = 15
+    public init() {}
+
+    /// Замер качества; новая ступень — если сменилась.
+    public mutating func update(bad: Bool, veryBad: Bool, now: Date = Date()) -> Level? {
+        if bad || veryBad {
+            goodSince = nil
+            if badSince == nil { badSince = now }
+            if veryBad { if veryBadSince == nil { veryBadSince = now } } else { veryBadSince = nil }
+        } else {
+            badSince = nil; veryBadSince = nil
+            if goodSince == nil { goodSince = now }
+        }
+        var next = level
+        if level == .low, let v = veryBadSince, now.timeIntervalSince(v) >= offAfter {
+            next = .off
+        } else if level > .low, let b = badSince, now.timeIntervalSince(b) >= downAfter {
+            next = Level(rawValue: level.rawValue - 1) ?? .low
+        } else if level < .high, let g = goodSince, now.timeIntervalSince(g) >= upAfter {
+            next = Level(rawValue: level.rawValue + 1) ?? .high
+        }
+        guard next != level else { return nil }
+        level = next
+        // Новый отсчёт после смены ступени.
+        badSince = (bad || veryBad) ? now : nil
+        veryBadSince = veryBad ? now : nil
+        goodSince = (bad || veryBad) ? nil : now
+        return next
     }
 }

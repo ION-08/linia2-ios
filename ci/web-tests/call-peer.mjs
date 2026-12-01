@@ -156,8 +156,42 @@ async function main() {
     } else { await hangup(); result.endedBy = 'web'; }
   } else step('звонок завершён собеседником', true, 'через ' + result.heldS + ' с');
   await sleep(1500); await shot('05-ended');
+  await extraCalls();
   result.ok = result.steps.every(s => s.ok);
   finish(result.ok ? 0 : 1);
+}
+
+// LINIA2 (1025): дополнительные звонки от iOS (EXTRA_CALLS=1, тесты TinodiosUITestsZCallSig и их повторы): принимать каждый
+// входящий, пока не появится STOP_FILE (шаг «Итог» создаёт его) или EXTRA_IDLE_S без звонков. Проверки — на стороне iOS
+// (соединение / «Не удалось соединиться»); здесь — только сведения (шаги всегда ok, подробности в detail).
+async function extraCalls() {
+  if (!process.env.EXTRA_CALLS) return;
+  const idleS = +(process.env.EXTRA_IDLE_S || 5400), stop = process.env.STOP_FILE || '';
+  let n = 1, lastAt = Date.now();
+  for (;;) {
+    if (stop && fs.existsSync(stop)) { log('доп. звонки: стоп-файл'); return; }
+    if (Date.now() - lastAt > idleS * 1000) { log('доп. звонки: нет звонков ' + idleS + ' с'); return; }
+    const s = await ev(stateJs).catch(() => ({ state: 'idle' }));
+    if (s.state !== 'incoming') { await sleep(1000); continue; }
+    n++; lastAt = Date.now();
+    const tag = 'доп. звонок ' + n;
+    await sleep(700);
+    await ev(`(function(){if(window.L2Call&&window.L2Call.accept())return true;var b=document.querySelector('.incoming-call button.positive');if(b){b.click();return true}return false})()`).catch(() => false);
+    let ice = false, prev = -1, grew = 0;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 150000) {
+      const st = await ev(statsJs).catch(() => []);
+      if (st.some(x => x.ice === 'connected' || x.ice === 'completed')) ice = true;
+      const b = st.reduce((a, x) => a + x.bytes, 0); if (prev >= 0 && b > prev) grew++; prev = b;
+      if ((await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle') break;
+      await sleep(1000);
+    }
+    const ended = (await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle';
+    if (!ended) await ev(`(function(){if(window.L2Call&&window.L2Call.hangup())return true;var b=[...document.querySelectorAll('#controls button')].find(function(b){return /call_end/.test(b.textContent)});if(b){b.click();return true}return false})()`).catch(() => false);
+    await shot('extra-' + n);
+    step(tag, true, 'ICE ' + (ice ? 'connected' : 'нет') + ', приростов байт: ' + grew + ', ' + (ended ? 'завершил iOS' : 'положил веб') + ' через ' + Math.round((Date.now() - t0) / 1000) + ' с');
+    lastAt = Date.now();
+  }
 }
 async function hangup() {
   const ok = await ev(`(function(){if(window.L2Call&&window.L2Call.hangup())return true;var b=[...document.querySelectorAll('#controls button')].find(function(b){return /call_end/.test(b.textContent)});if(b){b.click();return true}return false})()`).catch(() => false);

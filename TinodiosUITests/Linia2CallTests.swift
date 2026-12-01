@@ -223,7 +223,7 @@ class Linia2CallTestBase: XCTestCase {
         let e = any("l2.call.state")
         guard e.exists else { return nil }
         let s = e.label
-        guard s.hasPrefix("Идёт звонок") || s.hasPrefix("Плохая связь") else { return nil }
+        guard s.hasPrefix("Идёт звонок") || s.hasPrefix("Разговор") || s.hasPrefix("Плохая связь ·") || s.hasPrefix("У собеседника") else { return nil }
         let parts = s.split(separator: " ").last?.split(separator: ":") ?? []
         guard parts.count == 2, let m = Int(parts[0]), let sec = Int(parts[1]) else { return nil }
         return m * 60 + sec
@@ -504,7 +504,8 @@ final class Linia2CallTests: Linia2CallTestBase {
         let dt = bothAt.map { $0.timeIntervalSince(accepted) }
         screenshot(dt == nil ? "нет-звука" : "audio-both-ways")
         XCTAssertNotNil(dt, "\(what): за 20 с после ответа нет звука в обе стороны (состояние: \(any("l2.call.state").exists ? any("l2.call.state").label : "нет экрана"))")
-        if let dt = dt { XCTAssertLessThanOrEqual(dt, 6.0, "\(what): звук в обе стороны только через \(String(format: "%.1f", dt)) с после ответа") }
+        // 1025: таймер — только после двух замеров роста аудиобайт в обе стороны (+~2 с к прежним 6 с).
+        if let dt = dt { XCTAssertLessThanOrEqual(dt, 8.0, "\(what): звук в обе стороны только через \(String(format: "%.1f", dt)) с после ответа") }
         holdConnected(what)
         hangUp(what)
         assertInCallLog(name: peerName, video: false, what)
@@ -529,8 +530,8 @@ final class Linia2CallTests: Linia2CallTestBase {
         wait(drop, "тестовая кнопка обрыва \(outage) с").tap()
         let dropped = Date()
         // «Переподключение…» — сразу (≤ 3 с).
-        while !callStateLabel.hasPrefix("Переподключение") && Date().timeIntervalSince(dropped) < 3 { usleep(100_000) }
-        XCTAssertTrue(callStateLabel.hasPrefix("Переподключение"), "\(what): нет «Переподключение…» (\(callStateLabel))")
+        while !callStateLabel.contains("Переподключение") && Date().timeIntervalSince(dropped) < 3 { usleep(100_000) }
+        XCTAssertTrue(callStateLabel.contains("Переподключение"), "\(what): нет «Переподключение…» (\(callStateLabel))")
         screenshot("reconnecting")
         // Пока связи нет — звонок не завершается и остаётся «Переподключение…».
         let holdUntil = Double(min(outage, 28)) - 1
@@ -541,7 +542,7 @@ final class Linia2CallTests: Linia2CallTestBase {
                 return
             }
             let l = callStateLabel
-            if !l.hasPrefix("Переподключение") {
+            if !l.contains("Переподключение") {
                 XCTFail("\(what): во время обрыва состояние «\(l)» через \(Int(Date().timeIntervalSince(dropped))) с")
                 break
             }

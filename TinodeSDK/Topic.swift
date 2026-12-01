@@ -497,7 +497,7 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
     }
 
     convenience init(tinode: Tinode?, sub: Subscription<SP, SR>) {
-        self.init(tinode: tinode, name: sub.topic!)
+        self.init(tinode: tinode, name: sub.topic ?? "")   // LINIA2 (1025): без «!» (подписка без topic)
         _ = self.description.merge(sub: sub)
 
         if sub.online != nil {
@@ -626,7 +626,7 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
                             }
                             if self?.isNew ?? false {
                                 self?.updated = ctrl.ts
-                                self?.setName(name: ctrl.topic!)
+                                if let n = ctrl.topic { self?.setName(name: n) }   // LINIA2 (1025): без «!»
                                 _ = self?.tinode?.changeTopicName(topic: self!, oldName: name)
                             }
                             // update store
@@ -708,7 +708,7 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
         listener?.onMetaDesc(desc: (meta.desc as! Description<DP, DR>))
     }
     private func removeSubFromCache(sub: Subscription<SP, SR>) {
-        subs?.removeValue(forKey: sub.user!)
+        if let u = sub.user { subs?.removeValue(forKey: u) }   // LINIA2 (1025): без «!»
     }
 
     internal func update(sub: Subscription<SP, SR>) {
@@ -876,9 +876,9 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
                 addSubToCache(sub: sub!)
                 store?.subAdd(topic: self, sub: sub!)
             }
-            tinode!.updateUser(sub: sub!)
+            tinode?.updateUser(sub: sub!)
             // If this is a change to user's own permissions, update topic too.
-            if tinode!.isMe(uid: newsub.user) && newsub.acs != nil {
+            if tinode?.isMe(uid: newsub.user) ?? false && newsub.acs != nil {
                 description.acs = newsub.acs
                 store?.topicUpdate(topic: self)
                 // Notify listener that topic has updated.
@@ -917,8 +917,9 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
             routeMetaDesc(meta: meta)
         }
         if meta.sub != nil {
-            if subsUpdated == nil || (meta.ts != nil && subsUpdated! < meta.ts!) {
-                subsLastUpdated = meta.ts!
+            // LINIA2 (1025): без «meta.ts!» — ответ без ts при пустом subsUpdated ронял поток Tinode.
+            if let ts = meta.ts, subsUpdated.map({ $0 < ts }) ?? true {
+                subsLastUpdated = ts
             }
             self.routeMetaSub(meta: meta)
         }
@@ -1303,8 +1304,12 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
     }
     @discardableResult
     public func leave(unsub: Bool? = false) -> PromisedReply<ServerMessage> {
+        // LINIA2 (1025): Tinode уже заменён/освобождён (выход, смена транспорта) — без вылета на force unwrap.
+        guard let tinode = tinode else {
+            return PromisedReply(error: TinodeError.notConnected("Leaving topic: Tinode is gone."))
+        }
         if attached {
-            return tinode!.leave(topic: name, unsub: unsub)
+            return tinode.leave(topic: name, unsub: unsub)
                 .thenApply({ [weak self] msg in
                         guard let s = self else {
                             throw TinodeError.invalidState("Topic.self not available in result handler")
@@ -1320,7 +1325,7 @@ open class Topic<DP: Codable & Mergeable, DR: Codable & Mergeable, SP: Codable, 
         if !(unsub ?? false) {
             return PromisedReply(value: ServerMessage())
         }
-        if tinode!.isConnected {
+        if tinode.isConnected {
             return PromisedReply(error:
                 TinodeError.notSubscribed("Can't leave topic that I'm not subscribed to \(name)"))
         }

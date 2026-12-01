@@ -139,6 +139,14 @@ enum Linia2TestHook {
     static var audioStuck: Bool { flag("-l2-test-audio-stuck") }
     static var turnLate: Bool { flag("-l2-test-turn-late") }
     static var cellular: Bool { flag("-l2-test-cellular") }
+    /// LINIA2 (1025):
+    ///  -l2-test-drop-tinode-offer — первый offer НЕ уходит через Tinode (и пришедший через Tinode offer не применяется) —
+    ///    offer только через call-sig (провал 1024: offer потерялся);
+    ///  -l2-test-no-media — исходящий RTP остановлен с начала звонка: медиа не идёт → через 15 с «Не удалось соединиться»;
+    ///  -l2-test-sig-off  — без call-sig (только Tinode), как features.callSigServer=false.
+    static var dropTinodeOffer: Bool { flag("-l2-test-drop-tinode-offer") }
+    static var noMedia: Bool { flag("-l2-test-no-media") }
+    static var sigOff: Bool { flag("-l2-test-sig-off") }
     private static var bgTask: UIBackgroundTaskIdentifier = .invalid
 
     private static func keepAliveInBackground() {

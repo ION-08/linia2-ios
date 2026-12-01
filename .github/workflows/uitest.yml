@@ -64,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         # guest_only — только e2e-часть и только шаг «гость по ссылке → iOS».
-        include: ${{ fromJSON((inputs.launch_only || inputs.tests != '') && '[{"device":"pro","idx":1,"suite":"main"}]' || inputs.guest_only && '[{"device":"pro","idx":2,"suite":"e2e"}]' || '[{"device":"pro","idx":1,"suite":"main"},{"device":"pro","idx":2,"suite":"e2e"}]') }}
+        include: ${{ fromJSON((inputs.launch_only || inputs.tests != '') && '[{"device":"pro","idx":1,"suite":"main"}]' || inputs.guest_only && '[{"device":"pro","idx":2,"suite":"e2e"}]' || '[{"device":"pro","idx":1,"suite":"main"},{"device":"pro","idx":2,"suite":"e2e"},{"device":"se","idx":3,"suite":"bgfg"}]') }}
     env:
       API: https://v2.chat-linia.site/invite/api
     steps:
@@ -165,7 +165,8 @@ jobs:
           fi
           [ -n "$RT" ] || { echo "::error::Нет симулятора iOS 18/17 — тесты не запущены, загрузки в TestFlight не будет"; xcrun simctl list runtimes; exit 1; }
           UDID=""
-          for DT in ${{ inputs.device }} iPhone-16-Pro iPhone-16 iPhone-15-Pro iPhone-15; do
+          # 1025: третья машина (bgfg) — самый маленький/старый поддерживаемый iPhone на раннере (SE 3-го поколения).
+          for DT in ${{ inputs.device }} ${{ matrix.device == 'se' && 'iPhone-SE-3rd-generation' || '' }} iPhone-16-Pro iPhone-16 iPhone-15-Pro iPhone-15; do
             UDID=$(xcrun simctl create "L2 $DT" "com.apple.CoreSimulator.SimDeviceType.$DT" "$RT" 2>/dev/null) && break || UDID=""
           done
           [ -n "$UDID" ] || { echo "::error::не удалось создать iPhone на $RT"; exit 1; }
@@ -221,10 +222,12 @@ jobs:
           cd "$RUNNER_TEMP/web" && npm init -y >/dev/null && npm i playwright@1.49.1 >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1
           cp "$GITHUB_WORKSPACE"/ci/web-tests/*.mjs "$RUNNER_TEMP/web/"
           # Ждёт входящий звонок от iOS (тест test00_CallToWebPeer идёт первым), принимает, проверяет ICE и медиатрафик.
-          ( cd "$RUNNER_TEMP/web" && L2_PEER_LOGIN="$L2_PEER_LOGIN" L2_PEER_PASSWORD="$L2_PEER_PASSWORD" WAIT_S=1500 PEER_WAIT_HANGUP=1 HANGUP_WAIT_S=180 \
+          ( cd "$RUNNER_TEMP/web" && L2_PEER_LOGIN="$L2_PEER_LOGIN" L2_PEER_PASSWORD="$L2_PEER_PASSWORD" WAIT_S=1500 PEER_WAIT_HANGUP=1 HANGUP_WAIT_S=180 EXTRA_CALLS=1 STOP_FILE="$RUNNER_TEMP/out/web/stop" \
             OUT_DIR="$RUNNER_TEMP/out/web" node call-peer.mjs > "$RUNNER_TEMP/out/web/call-peer.json" 2> "$RUNNER_TEMP/out/web/call-peer.log"; \
             echo $? > "$RUNNER_TEMP/out/web/call-peer.rc" ) &
           echo "L2_WEB_PEER=1" >> "$GITHUB_ENV"
+          # 1025: веб уже умеет call-sig (L2_CALLSIG в linia2.js) — тогда test00b проверяет и «offer потерялся в Tinode».
+          if curl -sf "https://v2.chat-linia.site/linia2.js" | grep -q "L2_CALLSIG"; then echo "L2_WEB_CALLSIG=1" >> "$GITHUB_ENV"; fi
           sleep 20
 
       - name: XCUITest
@@ -233,7 +236,7 @@ jobs:
         run: |
           set -o pipefail
           export TEST_RUNNER_L2_PEER_NAME="Собеседник CI" TEST_RUNNER_L2_PEER_LOGIN="$L2_PEER_LOGIN"
-          export TEST_RUNNER_L2_WEB_PEER="${L2_WEB_PEER:-0}"
+          export TEST_RUNNER_L2_WEB_PEER="${L2_WEB_PEER:-0}" TEST_RUNNER_L2_WEB_CALLSIG="${L2_WEB_CALLSIG:-0}"
           # Собеседник B управляется из теста (TinodiosUITestsFeatures: прочтение, кружок обратно).
           export TEST_RUNNER_L2_PEER_PASSWORD="$L2_PEER_PASSWORD" TEST_RUNNER_L2_IOS_UID="${L2_IOS_UID:-}"
           export TEST_RUNNER_L2_N_LOGIN="${L2_N_LOGIN:-}" TEST_RUNNER_L2_N_PASSWORD="${L2_N_PASSWORD:-}"   # новый собеседник (TinodiosUITestsUnread)
@@ -260,6 +263,27 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
             2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E 'error:|L2-TIME|Test Case .* (passed|failed|skipped)|crash|\*\* TEST' || true
           grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/test.log"
+
+      # 1025 (п. 5.1 владельца): свернуть/развернуть 20 раз (чат, список) и шторм смены сети — на iPhone SE (третья машина).
+      # Во время звонка с веб-собеседником — TinodiosUITestsZCallSig/test3 на основной машине.
+      - name: Свернуть/развернуть 20 раз и шторм сети (iPhone SE)
+        id: bgfg
+        if: ${{ (!cancelled()) && matrix.suite == 'bgfg' }}
+        run: |
+          set -o pipefail
+          export TEST_RUNNER_L2_LOGIN="$L2_LOGIN" TEST_RUNNER_L2_PASSWORD="$L2_PASSWORD" TEST_RUNNER_L2_PEER_NAME="Собеседник CI"
+          xcodebuild test \
+            -workspace Tinodios.xcworkspace -scheme Tinodios -configuration Release \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:TinodiosUITests/TinodiosUITestsBgFg \
+            -only-testing:TinodiosUITests/Linia2LaunchTests/test9_ColdStartUnderNetworkPathStorm \
+            -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -resultBundlePath "$RUNNER_TEMP/bgfg.xcresult" ENABLE_TESTABILITY=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            2>&1 | tee "$RUNNER_TEMP/bgfg.log" | grep -E 'error:|Test Case .* (passed|failed|skipped)|\*\* TEST' || true
+          P=$(grep -c "Test Case .* passed" "$RUNNER_TEMP/bgfg.log" || true)
+          echo "### Свернуть/развернуть ×20 и шторм сети (iPhone SE): пройдено $P $(grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/bgfg.log" && echo ✅ || echo ❌)" >> "$GITHUB_STEP_SUMMARY"
+          grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/bgfg.log"
 
       # Запуск при новых сообщениях (вылет сборки 1005): холодный старт, нажатие на уведомление, фон короткий/длинный.
       # Тест кладёт payload в $L2_PUSH_DIR/<имя>.apns, фоновый цикл ниже делает `simctl push` и отвечает <имя>.apns.sent.
@@ -307,6 +331,7 @@ jobs:
         id: webpeer
         if: ${{ (!cancelled() && env.L2_WEB_PEER == '1') && matrix.suite == 'main' && !inputs.launch_only && inputs.tests == '' }}
         run: |
+          touch "$RUNNER_TEMP/out/web/stop"   # 1025: веб-собеседник перестаёт ждать доп. звонки
           for i in $(seq 1 60); do [ -f "$RUNNER_TEMP/out/web/call-peer.rc" ] && break; sleep 5; done
           RC=$(cat "$RUNNER_TEMP/out/web/call-peer.rc" 2>/dev/null || echo 99)
           echo "### Звонок iOS → веб: веб-сторона $( [ "$RC" = 0 ] && echo '✅ прошёл' || echo "❌ упал (код $RC)")" >> "$GITHUB_STEP_SUMMARY"

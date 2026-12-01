@@ -448,7 +448,9 @@ public class Connection: WebSocketConnectionDelegate {
     private func connectWithBackoffAsync() {
         let delay = Double(self.backoffSteps.getNextDelay()) / 1000
         maybeInitReconnectClosure()
-        self.connectQueue.asyncAfter(deadline: .now() + delay, execute: reconnectClosure!)
+        // LINIA2 (1025): без принудительного извлечения (гонка потоков / закрытие) — вылет SIGTRAP.
+        guard let work = reconnectClosure else { return }
+        self.connectQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     @discardableResult
@@ -458,12 +460,12 @@ public class Connection: WebSocketConnectionDelegate {
         if self.autoreconnect && self.reconnecting {
             // If we are trying to reconnect, do it now
             // (we simply reset the exp backoff steps).
-            reconnectClosure!.cancel()
+            reconnectClosure?.cancel()
             backoffSteps.reset()
             // LINIA2: «сейчас» — значит сейчас (ограничитель 1 с в connectSocket), а не через первую паузу.
             deferredWhileInactive = false
             maybeInitReconnectClosure()
-            connectQueue.async(execute: reconnectClosure!)
+            if let work = reconnectClosure { connectQueue.async(execute: work) } else { connectSocket() }
         } else {
             connectSocket()
         }
@@ -481,7 +483,9 @@ public class Connection: WebSocketConnectionDelegate {
         webSocketConnection?.close(byUs: true)
         if autoreconnect {
             autoreconnect = false
-            reconnectClosure!.cancel()
+            // LINIA2 (1025): reconnectClosure создаётся только после первой паузы переподключения — до неё nil
+            // (disconnect при reset / смене маршрута / закрытии чата в фоне вылетал бы на «!»).
+            reconnectClosure?.cancel()
         }
     }
 

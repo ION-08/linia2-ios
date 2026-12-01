@@ -1082,3 +1082,134 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         screenshot("chat-list-rows")
     }
 }
+
+
+// MARK: - LINIA2 (1025): сигнализация звонка v2 (call-sig) и «Не удалось соединиться» — звонки веб-собеседнику (call-peer.mjs)
+//
+// Отдельный класс, идёт ПОСЛЕДНИМ (имя на «Z»): каждый звонок добавляет в чат с собеседником сообщение звонка, и раньше
+// эти звонки (в TinodiosUITests перед test30) вытесняли с экрана «Историю» — test30 падал «экран чата пустой».
+final class TinodiosUITestsZCallSig: Linia2CallTestBase {
+    private var peerName: String { env["L2_PEER_NAME"] ?? "Собеседник CI" }
+
+    override class func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "l2.calltests.login")
+    }
+
+    private func startCall(_ tag: String) -> XCUIElement {
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        openChat(with: peerName)
+        wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода", timeout: 30)
+        let call = app.buttons["l2.chat.call"].firstMatch.exists ? app.buttons["l2.chat.call"].firstMatch : app.navigationBars.buttons["Позвонить"].firstMatch
+        wait(call, "кнопка звонка в шапке чата").tap()
+        let audio = app.buttons["Только звук"].firstMatch
+        if audio.waitForExistence(timeout: 2) { audio.tap() }
+        dismissSpringboardAlerts()
+        let allowMic = any("l2.call.micAllow")
+        if allowMic.waitForExistence(timeout: 4) { allowMic.tap(); sleep(1); dismissSpringboardAlerts() }
+        let state = any("l2.call.state")
+        wait(state, "экран звонка", timeout: 30)
+        screenshot(tag + "-dialing")
+        return state
+    }
+
+    /// Сигнализация Tinode по long-polling (WebSocket «заблокирован»); если веб умеет call-sig — первый offer НЕ уходит
+    /// через Tinode (эмуляция провала 1024), только через call-sig. Должен соединиться: «Разговор мм:сс».
+    func test1_CallToWebPeerOfferViaCallSigOnLongPoll() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-block-ws"]
+        if env["L2_WEB_CALLSIG"] == "1" { app.launchArguments += ["-l2-test-drop-tinode-offer"] }
+        let state = startCall("call-sig-lp")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Разговор' OR label BEGINSWITH 'Идёт звонок'"), evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        sleep(5)
+        screenshot("call-sig-lp-connected")
+        any("l2.call.hangup").tap()
+        sleep(3)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+
+    /// Медиа не идёт (исходящий RTP остановлен) — через 15 с после ответа «Не удалось соединиться: нет связи» и «Перезвонить».
+    func test2_CallToWebPeerNoMediaFails() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-test-no-media"]
+        let state = startCall("nomedia")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Не удалось соединиться'"), evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        screenshot("nomedia-failed")
+        XCTAssertTrue(any("l2.call.retry").waitForExistence(timeout: 3), "нет кнопки «Перезвонить»")
+        sleep(2)
+        any("l2.call.hangup").tap()
+        sleep(2)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+
+    /// Во время звонка с веб-собеседником и после него — свернуть/развернуть 20 раз: без вылета, звонок держится.
+    func test3_BackgroundForegroundDuringAndAfterCall() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        let state = startCall("bgfg-call")
+        let talking = NSPredicate(format: "label BEGINSWITH 'Разговор' OR label BEGINSWITH 'Идёт звонок' OR label BEGINSWITH 'Плохая связь' OR label BEGINSWITH 'У собеседника'")
+        expectation(for: talking, evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        backgroundForeground(20, "во время звонка") {
+            if self.any("l2.call.state").exists { return talking.evaluate(with: self.any("l2.call.state")) }
+            // Экран звонка свёрнут в плашку — вернуть.
+            let banner = self.any("l2.call.banner")
+            if banner.exists { banner.tap() }
+            return false
+        }
+        screenshot("bgfg-call")
+        any("l2.call.hangup").tap()
+        sleep(3)
+        backgroundForeground(20, "после звонка") { self.app.textViews["l2.chat.input"].firstMatch.exists || self.tab("l2.tab.chats").exists }
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+}
+
+
+// MARK: - LINIA2 (1025, п. 5.1 владельца): свернуть/развернуть 20 раз — без вылета (вылеты 1024 при уходе в фон из чата)
+extension Linia2CallTestBase {
+    /// Свернуть (Home) и вернуть приложение `times` раз; после каждого — PIN (если спросил) и проверка `check`.
+    func backgroundForeground(_ times: Int, _ what: String, pause: UInt32 = 1, check: () -> Bool) {
+        for i in 1...times {
+            XCUIDevice.shared.press(.home)
+            sleep(pause)
+            XCTAssertNotEqual(app.state, .notRunning, "\(what): приложение закрылось в фоне (вылет), цикл \(i)")
+            app.activate()
+            if app.staticTexts["Введите PIN-код"].waitForExistence(timeout: 3) { enterPin() }
+            XCTAssertEqual(app.state, .runningForeground, "\(what): не вернулось на экран (вылет?), цикл \(i)")
+            let end = Date().addingTimeInterval(10)
+            var ok = check()
+            while !ok && Date() < end { usleep(300_000); ok = check() }
+            XCTAssertTrue(ok, "\(what): после возврата (цикл \(i)) экран не тот")
+            if !ok { screenshot("bgfg-\(i)-" + what); return }
+        }
+    }
+}
+
+final class TinodiosUITestsBgFg: Linia2CallTestBase {
+    private var peerName: String { env["L2_PEER_NAME"] ?? "Собеседник CI" }
+
+    override class func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "l2.calltests.login")
+    }
+
+    func test1_ChatOpenBackgroundForeground20x() {
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        openChat(with: peerName)
+        let input = wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода", timeout: 30)
+        backgroundForeground(20, "чат открыт") { input.exists }
+        // Быстро: уход в фон сразу после открытия чата (как вылет 1024: chat-load → background → terminate).
+        backgroundForeground(5, "чат открыт, без паузы", pause: 0) { input.exists }
+        screenshot("bgfg-chat")
+    }
+
+    func test2_ChatListBackgroundForeground20x() {
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        tab("l2.tab.chats").tap()
+        sleep(1)
+        backgroundForeground(20, "список чатов") { self.tab("l2.tab.chats").exists }
+        screenshot("bgfg-list")
+    }
+}
