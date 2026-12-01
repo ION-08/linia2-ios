@@ -2051,6 +2051,8 @@ class CallViewController: UIViewController {
     }
 
     private func checkMicPermissions(completion: @escaping ((Bool) -> Void)) {
+        // Системный запрос доступа делает приложение неактивным — без этого экран PIN закрывал звонок.
+        if AVAudioSession.sharedInstance().recordPermission == .undetermined { Linia2AppLock.shared.expectSystemPrompt(8) }
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             completion(granted)
         }
@@ -2061,6 +2063,7 @@ class CallViewController: UIViewController {
         case .authorized:
             completion(true)  // success
         case .notDetermined:
+            Linia2AppLock.shared.expectSystemPrompt(8)
             AVCaptureDevice.requestAccess(for: .video) { granted in
                 completion(granted)
             }
@@ -2143,6 +2146,7 @@ class CallViewController: UIViewController {
             let allow = L2Button(L2T("l2.call.micAllow", "Разрешить микрофон"), symbol: "mic.fill")
             allow.accessibilityIdentifier = "l2.call.micAllow"
             allow.addAction(UIAction { [weak self] _ in
+                Linia2AppLock.shared.expectSystemPrompt(8)
                 AVAudioSession.sharedInstance().requestRecordPermission { granted in
                     DispatchQueue.main.async {
                         if granted { self?.linia2MicGranted() } else { self?.linia2ShowMicCard(denied: true) }
