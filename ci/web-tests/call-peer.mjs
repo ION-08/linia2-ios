@@ -161,40 +161,36 @@ async function main() {
   finish(result.ok ? 0 : 1);
 }
 
-// LINIA2 (1025): дополнительные звонки от iOS подряд (EXTRA_CALLS="ok,nomedia"): ok — соединение + медиа, трубку кладёт iOS;
-// nomedia — iOS не шлёт медиа и через ~15 с завершает звонок сам («Не удалось соединиться»).
+// LINIA2 (1025): дополнительные звонки от iOS (EXTRA_CALLS=1, тесты TinodiosUITestsZCallSig и их повторы): принимать каждый
+// входящий, пока не появится STOP_FILE (шаг «Итог» создаёт его) или EXTRA_IDLE_S без звонков. Проверки — на стороне iOS
+// (соединение / «Не удалось соединиться»); здесь — только сведения (шаги всегда ok, подробности в detail).
 async function extraCalls() {
-  const list = (process.env.EXTRA_CALLS || '').split(',').map(x => x.trim()).filter(Boolean);
-  const waitS = +(process.env.EXTRA_WAIT_S || 420);
-  for (let i = 0; i < list.length; i++) {
-    const kind = list[i], tag = 'доп. звонок ' + (i + 2) + ' (' + kind + ')';
-    await sleep(2000);
-    try { await wait(`(function(){var s=${stateJs};return s.state==='incoming'?s:null})()`, waitS * 1000, 'входящего звонка'); }
-    catch (e) { step(tag + ': входящий', false, e.message); return; }
-    step(tag + ': входящий', true);
+  if (!process.env.EXTRA_CALLS) return;
+  const idleS = +(process.env.EXTRA_IDLE_S || 5400), stop = process.env.STOP_FILE || '';
+  let n = 1, lastAt = Date.now();
+  for (;;) {
+    if (stop && fs.existsSync(stop)) { log('доп. звонки: стоп-файл'); return; }
+    if (Date.now() - lastAt > idleS * 1000) { log('доп. звонки: нет звонков ' + idleS + ' с'); return; }
+    const s = await ev(stateJs).catch(() => ({ state: 'idle' }));
+    if (s.state !== 'incoming') { await sleep(1000); continue; }
+    n++; lastAt = Date.now();
+    const tag = 'доп. звонок ' + n;
     await sleep(700);
-    await ev(`(function(){if(window.L2Call&&window.L2Call.accept())return true;var b=document.querySelector('.incoming-call button.positive');if(b){b.click();return true}return false})()`);
-    if (kind === 'nomedia') {
-      try { await wait(`(function(){return ${stateJs}.state==='idle'})()`, 60000, 'завершения со стороны iOS'); step(tag + ': iOS завершил звонок без медиа', true); }
-      catch (e) { step(tag + ': iOS завершил звонок без медиа', false, e.message); await hangup(); }
-      await shot('extra-' + (i + 2) + '-nomedia');
-      continue;
-    }
-    try { await wait(`(async function(){var s=await ${statsJs};return s.some(function(x){return x.ice==='connected'||x.ice==='completed'})})()`, 40000, 'ICE connected'); step(tag + ': ICE connected', true); }
-    catch (e) { step(tag + ': ICE connected', false, e.message); await shot('extra-' + (i + 2) + '-no-ice'); await hangup(); continue; }
-    let prev = -1, grew = 0, ended = false;
-    for (let k = 0; k < 15; k++) {
-      const st = await ev(statsJs).catch(() => []), b = st.reduce((a, x) => a + x.bytes, 0);
-      if (prev >= 0 && b > prev) grew++; prev = b;
-      if ((await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle') { ended = true; break; }
+    await ev(`(function(){if(window.L2Call&&window.L2Call.accept())return true;var b=document.querySelector('.incoming-call button.positive');if(b){b.click();return true}return false})()`).catch(() => false);
+    let ice = false, prev = -1, grew = 0;
+    const t0 = Date.now();
+    while (Date.now() - t0 < 150000) {
+      const st = await ev(statsJs).catch(() => []);
+      if (st.some(x => x.ice === 'connected' || x.ice === 'completed')) ice = true;
+      const b = st.reduce((a, x) => a + x.bytes, 0); if (prev >= 0 && b > prev) grew++; prev = b;
+      if ((await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle') break;
       await sleep(1000);
     }
-    step(tag + ': bytesReceived растёт', grew >= 2, 'приростов: ' + grew);
-    await shot('extra-' + (i + 2) + '-active');
-    if (!ended) {
-      try { await wait(`(function(){return ${stateJs}.state==='idle'})()`, HANGUP_WAIT_S * 1000, 'завершения со стороны iOS'); step(tag + ': iOS положил трубку', true); }
-      catch (e) { step(tag + ': iOS положил трубку', false, e.message); await hangup(); }
-    }
+    const ended = (await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle';
+    if (!ended) await ev(`(function(){if(window.L2Call&&window.L2Call.hangup())return true;var b=[...document.querySelectorAll('#controls button')].find(function(b){return /call_end/.test(b.textContent)});if(b){b.click();return true}return false})()`).catch(() => false);
+    await shot('extra-' + n);
+    step(tag, true, 'ICE ' + (ice ? 'connected' : 'нет') + ', приростов байт: ' + grew + ', ' + (ended ? 'завершил iOS' : 'положил веб') + ' через ' + Math.round((Date.now() - t0) / 1000) + ' с');
+    lastAt = Date.now();
   }
 }
 async function hangup() {

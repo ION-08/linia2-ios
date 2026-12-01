@@ -1082,3 +1082,65 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         screenshot("chat-list-rows")
     }
 }
+
+
+// MARK: - LINIA2 (1025): сигнализация звонка v2 (call-sig) и «Не удалось соединиться» — звонки веб-собеседнику (call-peer.mjs)
+//
+// Отдельный класс, идёт ПОСЛЕДНИМ (имя на «Z»): каждый звонок добавляет в чат с собеседником сообщение звонка, и раньше
+// эти звонки (в TinodiosUITests перед test30) вытесняли с экрана «Историю» — test30 падал «экран чата пустой».
+final class TinodiosUITestsZCallSig: Linia2CallTestBase {
+    private var peerName: String { env["L2_PEER_NAME"] ?? "Собеседник CI" }
+
+    override class func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "l2.calltests.login")
+    }
+
+    private func startCall(_ tag: String) -> XCUIElement {
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        openChat(with: peerName)
+        wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода", timeout: 30)
+        let call = app.buttons["l2.chat.call"].firstMatch.exists ? app.buttons["l2.chat.call"].firstMatch : app.navigationBars.buttons["Позвонить"].firstMatch
+        wait(call, "кнопка звонка в шапке чата").tap()
+        let audio = app.buttons["Только звук"].firstMatch
+        if audio.waitForExistence(timeout: 2) { audio.tap() }
+        dismissSpringboardAlerts()
+        let allowMic = any("l2.call.micAllow")
+        if allowMic.waitForExistence(timeout: 4) { allowMic.tap(); sleep(1); dismissSpringboardAlerts() }
+        let state = any("l2.call.state")
+        wait(state, "экран звонка", timeout: 30)
+        screenshot(tag + "-dialing")
+        return state
+    }
+
+    /// Сигнализация Tinode по long-polling (WebSocket «заблокирован»); если веб умеет call-sig — первый offer НЕ уходит
+    /// через Tinode (эмуляция провала 1024), только через call-sig. Должен соединиться: «Разговор мм:сс».
+    func test1_CallToWebPeerOfferViaCallSigOnLongPoll() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-block-ws"]
+        if env["L2_WEB_CALLSIG"] == "1" { app.launchArguments += ["-l2-test-drop-tinode-offer"] }
+        let state = startCall("call-sig-lp")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Разговор' OR label BEGINSWITH 'Идёт звонок'"), evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        sleep(5)
+        screenshot("call-sig-lp-connected")
+        any("l2.call.hangup").tap()
+        sleep(3)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+
+    /// Медиа не идёт (исходящий RTP остановлен) — через 15 с после ответа «Не удалось соединиться: нет связи» и «Перезвонить».
+    func test2_CallToWebPeerNoMediaFails() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-test-no-media"]
+        let state = startCall("nomedia")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Не удалось соединиться'"), evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        screenshot("nomedia-failed")
+        XCTAssertTrue(any("l2.call.retry").waitForExistence(timeout: 3), "нет кнопки «Перезвонить»")
+        sleep(2)
+        any("l2.call.hangup").tap()
+        sleep(2)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+}

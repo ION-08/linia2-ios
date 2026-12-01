@@ -2395,7 +2395,13 @@ class CallViewController: UIViewController {
         if ownsCall && !remoteEnded && self.callSeqId > 0 {
             self.topic?.videoCall(event: "hang-up", seq: self.callSeqId)
             if !l2ConnectFailed {
-                l2SendSig(kind: "hangup", id: Linia2CallSigLogic.newId("hangup"), payload: .dict(["reason": .string("local")]), remember: false)
+                // Через call-sig — после закрытия экрана (Tinode hang-up уже ушёл; закрытие не ждёт JSON/URLSession).
+                let seqNow = self.callSeqId
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self, let c = self.l2sigClient, seqNow > 0 else { return }
+                    c.seq = seqNow
+                    c.send(kind: "hangup", id: Linia2CallSigLogic.newId("hangup"), payload: ["reason": "local"])
+                }
             }
         }
         l2SigSummary()
