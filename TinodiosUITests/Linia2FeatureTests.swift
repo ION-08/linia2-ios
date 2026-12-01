@@ -326,7 +326,11 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
     /// Системный запрос доступа к фото (если CI не выдал доступ заранее через simctl privacy).
     private func allowPhotoAccess() {
         let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        guard sb.alerts.firstMatch.waitForExistence(timeout: 5) else { return }
+        // На холодной медиатеке окно появляется через 5–8 с (приложение ждёт его до 8 с — expectSystemPrompt(8));
+        // ждём либо окно, либо уже открытую сетку фото (доступ выдан заранее — окна не будет).
+        let end = Date().addingTimeInterval(12)
+        while Date() < end && !sb.alerts.firstMatch.exists && !any("l2.attach.check.0").exists { usleep(300_000) }
+        guard sb.alerts.firstMatch.exists else { return }
         let full = sb.alerts.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch
         if full.exists { full.tap() } else { screenshot("photo-alert-unknown") }
     }
