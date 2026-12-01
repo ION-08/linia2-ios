@@ -176,6 +176,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // LINIA2: Firebase (Crashlytics/Analytics/FCM) — первым делом, чтобы ловить и ранние вылеты.
         // Делегаты уведомлений — до конца didFinishLaunching (иначе теряется нажатие на push при холодном старте).
         Linia2LaunchLog.shared.measure("firebase") { Linia2Firebase.configureIfNeeded() }
+        Linia2CrashCatcher.install()   // LINIA2 (1025): свой обработчик сбоев (после Crashlytics — его вызываем следом)
         UNUserNotificationCenter.current().delegate = self
         if Linia2Firebase.configured { Messaging.messaging().delegate = self }
         Linia2MainStallMonitor.shared.start()   // LINIA2: замер зависаний главного потока (l2_main_stall)

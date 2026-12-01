@@ -94,7 +94,7 @@ extension MessageViewController {
         let lift = max(-(barBottom - kb.minY), -kb.height)
         Cache.log.info("LINIA2_KBD_LIFT: panel not lifted by system (top %f, keyboard %f), lift %f", Double(barTop), Double(kb.minY), Double(lift))
         if abs(cur - lift) > 0.5 {
-            Linia2LaunchLog.shared.step("kbd-lift", ["lift": Int(lift), "kbTop": Int(kb.minY), "barTop": Int(barTop), "H": Int(H)])
+            Linia2LaunchLog.shared.step("kbd-lift", ["lift": L2Int(lift), "kbTop": L2Int(kb.minY), "barTop": L2Int(barTop), "H": L2Int(H)])
         }
         apply(target, lift)
         if let cv = collectionView {

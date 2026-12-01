@@ -369,6 +369,7 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
     func step(_ name: String, _ extra: [String: Any] = [:]) {
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         let main = Thread.isMainThread ? 1 : 0
+        Linia2CrashCatcher.crumb(name, ms)
         if !name.hasPrefix("net-") {
             stepsLock.lock()
             if stepsMem.count < 150 { stepsMem.append("\(name):\(ms)" + ((extra["dur"] as? Int).map { "/\($0)" } ?? "")) }
@@ -414,6 +415,7 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
 
     /// Вход выполнен — отправить журнал прошлого запуска.
     func onLogin() {
+        Linia2CrashCatcher.uploadPending()
         queue.async {
             guard !self.uploadedPrev, let prev = self.prevURL, let data = try? Data(contentsOf: prev) else { return }
             self.uploadedPrev = true
@@ -448,6 +450,11 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
 
     private static func parse(_ data: Data) -> [[String: Any]] {
         data.split(separator: 0x0A).compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
+    }
+
+    /// LINIA2 (1025): отчёт своего обработчика сбоев — call-diag topic «crash».
+    func uploadCrash(_ e: [String: Any], done: @escaping (Bool) -> Void) {
+        queue.async { self.upload(sid: "crash-" + self.launchId, topic: "crash", events: [e], done: done) }
     }
 
     /// Отправка пачками по 50 событий (сервер: ≤60 событий и ≤64 КБ на запрос, значения — только скаляры).
@@ -533,6 +540,183 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
             self.upload(sid: "mx-" + self.launchId + "-\(self.pendingMX.count)", topic: "metrickit", events: [e]) { ok in
                 if ok { self.flushMX() } else { self.queue.async { self.pendingMX.insert(e, at: 0) } }
             }
+        }
+    }
+}
+
+
+/// LINIA2 (1025): Int(Double/CGFloat) без вылета — Int(NaN/∞) или вне диапазона Int = SIGTRAP (как вылет 1024 на iPhone 17
+/// Pro Max). Нечисловое значение — `fallback`.
+func L2Int(_ v: Double, _ fallback: Int = -1) -> Int { v.isFinite ? Int(min(max(v, -1e15), 1e15)) : fallback }
+func L2Int(_ v: CGFloat, _ fallback: Int = -1) -> Int { L2Int(Double(v), fallback) }
+
+// MARK: - LINIA2 (1025): свой обработчик сбоев (в дополнение к MetricKit и Crashlytics)
+//
+// Сигналы SIGTRAP/SIGABRT/SIGSEGV/SIGBUS/SIGILL/SIGFPE: обработчик только async-signal-safe вызовами (open/write/close,
+// заранее выделенные буферы, без malloc) пишет в файл App Group l2launch/crash.txt: сигнал, время, сборку и последние
+// 40 шагов журнала запуска (breadcrumbs), затем возвращает прежний обработчик (Crashlytics) и повторяет сигнал.
+// Необработанное исключение Objective-C — имя, причина и стек (обычным кодом), затем прежний обработчик.
+// При следующем запуске после входа — на сервер: call-diag topic «crash», событие type=crash (поля: kind, sig, name,
+// reason, build, ver, os, device, t, crumbs, stack0…stackN по 7 КБ). Файл удаляется после отправки.
+private let l2CrumbN = 40
+private let l2CrumbS = 64
+private var l2CrumbBuf: UnsafeMutablePointer<CChar>?
+private var l2CrumbIdx = 0
+private var l2CrashPath: UnsafeMutablePointer<CChar>?
+private var l2CrashHeader: UnsafeMutablePointer<CChar>?
+private var l2NumBuf: UnsafeMutablePointer<CChar>?
+private var l2OldActions: UnsafeMutablePointer<sigaction>?
+private var l2OldExceptionHandler: (@convention(c) (NSException) -> Void)?
+
+private func l2SigWrite(_ fd: Int32, _ p: UnsafePointer<CChar>) {
+    _ = write(fd, p, strlen(p))
+}
+
+private func l2SigWriteInt(_ fd: Int32, _ value: Int) {
+    guard let b = l2NumBuf else { return }
+    var v = value < 0 ? -value : value
+    var i = 30
+    b[31] = 0
+    repeat {
+        b[i] = CChar(48 + v % 10)
+        v /= 10
+        i -= 1
+    } while v > 0 && i > 0
+    if value < 0 { b[i] = 45; i -= 1 }
+    l2SigWrite(fd, b + i + 1)
+}
+
+private let l2SignalHandler: @convention(c) (Int32) -> Void = { sig in
+    if let path = l2CrashPath {
+        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        if fd >= 0 {
+            l2SigWrite(fd, "kind=signal\nsig=")
+            l2SigWriteInt(fd, Int(sig))
+            l2SigWrite(fd, "\nt=")
+            l2SigWriteInt(fd, Int(time(nil)))
+            l2SigWrite(fd, "\n")
+            if let h = l2CrashHeader { l2SigWrite(fd, h) }
+            l2SigWrite(fd, "crumbs=")
+            if let buf = l2CrumbBuf {
+                let start = l2CrumbIdx
+                for k in 0..<l2CrumbN {
+                    let slot = (start + k) % l2CrumbN
+                    let p = buf + slot * l2CrumbS
+                    if p[0] != 0 { l2SigWrite(fd, p); l2SigWrite(fd, " ") }
+                }
+            }
+            l2SigWrite(fd, "\n")
+            close(fd)
+        }
+    }
+    // Прежний обработчик (Crashlytics) — и сигнал снова.
+    if let old = l2OldActions, sig > 0, sig < 32 {
+        _ = sigaction(sig, old + Int(sig), nil)
+    } else {
+        _ = signal(sig, SIG_DFL)
+    }
+    raise(sig)
+}
+
+enum Linia2CrashCatcher {
+    private static var installed = false
+    private static let crumbLock = NSLock()
+
+    private static var fileURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BaseDb.kAppGroupId)?
+            .appendingPathComponent("l2launch", isDirectory: true).appendingPathComponent("crash.txt")
+    }
+
+    /// После Firebase (Crashlytics) — наши обработчики первыми, его — следом. Выключить: features.crashCatcher=false
+    /// (действует со следующего запуска: конфиг читается из кэша).
+    static func install() {
+        guard !installed, Linia2Config.shared.feature("crashCatcher", default: true), let url = fileURL else { return }
+        installed = true
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        l2CrashPath = strdup(url.path)
+        let info = Bundle.main.infoDictionary
+        var sysinfo = utsname()
+        uname(&sysinfo)
+        let machine = withUnsafePointer(to: &sysinfo.machine) { $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) } }
+        let header = "build=\(info?["CFBundleVersion"] as? String ?? "")\nver=\(info?["CFBundleShortVersionString"] as? String ?? "")\n"
+            + "os=\(UIDevice.current.systemVersion)\ndevice=\(machine)\n"
+        l2CrashHeader = strdup(header)
+        l2NumBuf = UnsafeMutablePointer<CChar>.allocate(capacity: 32)
+        let buf = UnsafeMutablePointer<CChar>.allocate(capacity: l2CrumbN * l2CrumbS)
+        buf.initialize(repeating: 0, count: l2CrumbN * l2CrumbS)
+        l2CrumbBuf = buf
+        let olds = UnsafeMutablePointer<sigaction>.allocate(capacity: 32)
+        olds.initialize(repeating: sigaction(), count: 32)
+        l2OldActions = olds
+        for sig in [SIGTRAP, SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE] {
+            var act = sigaction()
+            act.__sigaction_u.__sa_handler = l2SignalHandler
+            sigemptyset(&act.sa_mask)
+            act.sa_flags = 0
+            _ = sigaction(sig, &act, olds + Int(sig))
+        }
+        l2OldExceptionHandler = NSGetUncaughtExceptionHandler()
+        NSSetUncaughtExceptionHandler { ex in
+            Linia2CrashCatcher.writeException(ex)
+            l2OldExceptionHandler?(ex)
+        }
+    }
+
+    /// Шаг журнала — в кольцевой буфер (читает обработчик сигнала).
+    static func crumb(_ name: String, _ ms: Int) {
+        guard let buf = l2CrumbBuf else { return }
+        let text = Array("\(name):\(ms)".utf8.prefix(l2CrumbS - 1))
+        crumbLock.lock()
+        let p = buf + (l2CrumbIdx % l2CrumbN) * l2CrumbS
+        for (i, b) in text.enumerated() { p[i] = CChar(bitPattern: b) }
+        p[text.count] = 0
+        l2CrumbIdx = (l2CrumbIdx + 1) % l2CrumbN
+        crumbLock.unlock()
+    }
+
+    private static func crumbsString() -> String {
+        guard let buf = l2CrumbBuf else { return "" }
+        var out: [String] = []
+        for k in 0..<l2CrumbN {
+            let p = buf + ((l2CrumbIdx + k) % l2CrumbN) * l2CrumbS
+            if p[0] != 0 { out.append(String(cString: p)) }
+        }
+        return out.joined(separator: " ")
+    }
+
+    private static func writeException(_ ex: NSException) {
+        guard let url = fileURL else { return }
+        var text = "kind=exception\nt=\(Int(Date().timeIntervalSince1970))\n"
+        if let h = l2CrashHeader { text += String(cString: h) }
+        text += "name=\(ex.name.rawValue)\nreason=\((ex.reason ?? "").replacingOccurrences(of: "\n", with: " ").prefix(500))\n"
+        text += "crumbs=\(crumbsString())\n"
+        text += "stack=" + ex.callStackSymbols.prefix(60).joined(separator: " | ") + "\n"
+        try? text.data(using: .utf8)?.write(to: url, options: .atomic)
+    }
+
+    /// После входа: отчёт прошлого вылета — на сервер (call-diag), затем файл удаляется.
+    static func uploadPending() {
+        guard let url = fileURL, let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8), !text.isEmpty else { return }
+        var e: [String: Any] = ["type": "crash"]
+        for line in text.components(separatedBy: "\n") {
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let k = String(line[..<eq]), v = String(line[line.index(after: eq)...])
+            if k == "stack" {
+                let chars = Array(v)
+                var i = 0, part = 0
+                while i < chars.count && part < 4 {
+                    e["stack\(part)"] = String(chars[i..<min(i + 7000, chars.count)])
+                    i += 7000; part += 1
+                }
+            } else if k == "sig" || k == "t" {
+                e[k] = Int(v) ?? 0
+            } else {
+                e[k] = String(v.prefix(7000))
+            }
+        }
+        L2Log.event("l2_crash_report", ["kind": e["kind"] as? String ?? "", "sig": e["sig"] as? Int ?? 0])
+        Linia2LaunchLog.shared.uploadCrash(e) { ok in
+            if ok { try? FileManager.default.removeItem(at: url) }
         }
     }
 }

@@ -503,7 +503,7 @@ class MessageViewController: UIViewController {
         if view.bounds.height > 0, barH > view.bounds.height * 0.5 {
             if !linia2TallBarLogged {
                 linia2TallBarLogged = true
-                Linia2LaunchLog.shared.step("kbd-bar-tall", ["bar": Int(barH), "h": Int(view.bounds.height)])
+                Linia2LaunchLog.shared.step("kbd-bar-tall", ["bar": L2Int(barH), "h": L2Int(view.bounds.height)])
             }
             barH = min(barH, max(56, sendMessageBar.systemLayoutSizeFitting(CGSize(width: view.bounds.width, height: 0),
                 withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height))

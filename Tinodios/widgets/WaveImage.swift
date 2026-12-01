@@ -172,6 +172,7 @@ public class WaveImage {
             return false
         }
 
+        guard pos.isFinite else { return false }
         let newPos = CGFloat(min(0.999, max(0, pos)))
         if self.seekPosition != newPos {
             self.seekPosition = newPos
@@ -243,8 +244,9 @@ public class WaveImage {
 
     // Calculate the maximum number of bars tht fits into the image
     private func calcMaxBars() {
-        self.maxBars = Int((self.bounds.width - WaveImage.kSpacing - leftPadding) / (WaveImage.kLineWidth + WaveImage.kSpacing))
-        self.effectiveWidth = Int(CGFloat(self.maxBars) * (WaveImage.kLineWidth + WaveImage.kSpacing) + WaveImage.kSpacing)
+        // LINIA2 (1025): ширина NaN/∞ (раскладка при уходе в фон) — без вылета Int(NaN).
+        self.maxBars = max(0, L2Int((self.bounds.width - WaveImage.kSpacing - leftPadding) / (WaveImage.kLineWidth + WaveImage.kSpacing), 0))
+        self.effectiveWidth = L2Int(CGFloat(self.maxBars) * (WaveImage.kLineWidth + WaveImage.kSpacing) + WaveImage.kSpacing, 0)
         let shrinkBy = self.buffer.count - self.maxBars
         if shrinkBy > 0 {
             // The new image is smaller, leave only the most recent values.
@@ -260,7 +262,9 @@ public class WaveImage {
     // Get thumb position for level.
     private func seekPositionToX() -> CGFloat {
         let base: CGFloat = CGFloat(bars.count) / 2.0 * seekPosition
-        return CGFloat(bars[Int(base * 2)].x) + (base - floor(base)) * (WaveImage.kLineWidth + WaveImage.kSpacing);
+        let i = min(max(0, L2Int(base * 2, 0)), bars.count - 1)
+        guard i >= 0, !bars.isEmpty else { return 0 }
+        return CGFloat(bars[i].x) + (base - floor(base)) * (WaveImage.kLineWidth + WaveImage.kSpacing);
     }
 
     // Quick and dirty resampling of the original preview bars into a smaller (or equal) number of bars we can display here.
@@ -322,7 +326,7 @@ public class WaveImage {
             path.stroke()
         } else {
             // Draw past - future bars and thumb on top of them.
-            let dividedAt = Int(round(CGFloat(bars.count) * 0.5 * seekPosition)) * 2
+            let dividedAt = L2Int(round(CGFloat(bars.count) * 0.5 * seekPosition), 0) * 2
 
             // Already played amplitude bars.
             context.setStrokeColor(self.pastBarColor)

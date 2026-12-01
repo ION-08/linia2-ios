@@ -1082,6 +1082,8 @@ public struct Linia2MediaFlow {
         defer { prevRx = rx; prevTx = tx }
         guard !ok else { return false }
         guard iceConnected, prevRx >= 0 else { streak = 0; return false }
+        // Тот же замер (статистика движка WKWebView обновляется раз в 2 с) — не новый: не считать и не сбрасывать.
+        if rx == prevRx && tx == prevTx { return false }
         let rxGrew = rx > prevRx
         let txGrew = tx > prevTx || !txExpected
         streak = (rxGrew && txGrew) ? streak + 1 : 0

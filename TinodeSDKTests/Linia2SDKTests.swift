@@ -590,6 +590,7 @@ final class Linia2VersionsTests: XCTestCase {
         XCTAssertFalse(m.sample(rx: 100, tx: 100, iceConnected: true, txExpected: true))
         XCTAssertFalse(m.sample(rx: 200, tx: 100, iceConnected: true, txExpected: true))   // исходящие не растут
         XCTAssertFalse(m.sample(rx: 300, tx: 200, iceConnected: true, txExpected: true))   // 1-й прирост в обе стороны
+        XCTAssertFalse(m.sample(rx: 300, tx: 200, iceConnected: true, txExpected: true))   // тот же замер — пропуск
         XCTAssertTrue(m.sample(rx: 400, tx: 300, iceConnected: true, txExpected: true))    // 2-й подряд — медиа идёт
         XCTAssertTrue(m.ok)
         XCTAssertFalse(m.sample(rx: 500, tx: 400, iceConnected: true, txExpected: true))   // один раз
