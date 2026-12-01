@@ -156,8 +156,46 @@ async function main() {
     } else { await hangup(); result.endedBy = 'web'; }
   } else step('звонок завершён собеседником', true, 'через ' + result.heldS + ' с');
   await sleep(1500); await shot('05-ended');
+  await extraCalls();
   result.ok = result.steps.every(s => s.ok);
   finish(result.ok ? 0 : 1);
+}
+
+// LINIA2 (1025): дополнительные звонки от iOS подряд (EXTRA_CALLS="ok,nomedia"): ok — соединение + медиа, трубку кладёт iOS;
+// nomedia — iOS не шлёт медиа и через ~15 с завершает звонок сам («Не удалось соединиться»).
+async function extraCalls() {
+  const list = (process.env.EXTRA_CALLS || '').split(',').map(x => x.trim()).filter(Boolean);
+  const waitS = +(process.env.EXTRA_WAIT_S || 420);
+  for (let i = 0; i < list.length; i++) {
+    const kind = list[i], tag = 'доп. звонок ' + (i + 2) + ' (' + kind + ')';
+    await sleep(2000);
+    try { await wait(`(function(){var s=${stateJs};return s.state==='incoming'?s:null})()`, waitS * 1000, 'входящего звонка'); }
+    catch (e) { step(tag + ': входящий', false, e.message); return; }
+    step(tag + ': входящий', true);
+    await sleep(700);
+    await ev(`(function(){if(window.L2Call&&window.L2Call.accept())return true;var b=document.querySelector('.incoming-call button.positive');if(b){b.click();return true}return false})()`);
+    if (kind === 'nomedia') {
+      try { await wait(`(function(){return ${stateJs}.state==='idle'})()`, 60000, 'завершения со стороны iOS'); step(tag + ': iOS завершил звонок без медиа', true); }
+      catch (e) { step(tag + ': iOS завершил звонок без медиа', false, e.message); await hangup(); }
+      await shot('extra-' + (i + 2) + '-nomedia');
+      continue;
+    }
+    try { await wait(`(async function(){var s=await ${statsJs};return s.some(function(x){return x.ice==='connected'||x.ice==='completed'})})()`, 40000, 'ICE connected'); step(tag + ': ICE connected', true); }
+    catch (e) { step(tag + ': ICE connected', false, e.message); await shot('extra-' + (i + 2) + '-no-ice'); await hangup(); continue; }
+    let prev = -1, grew = 0, ended = false;
+    for (let k = 0; k < 15; k++) {
+      const st = await ev(statsJs).catch(() => []), b = st.reduce((a, x) => a + x.bytes, 0);
+      if (prev >= 0 && b > prev) grew++; prev = b;
+      if ((await ev(stateJs).catch(() => ({ state: 'idle' }))).state === 'idle') { ended = true; break; }
+      await sleep(1000);
+    }
+    step(tag + ': bytesReceived растёт', grew >= 2, 'приростов: ' + grew);
+    await shot('extra-' + (i + 2) + '-active');
+    if (!ended) {
+      try { await wait(`(function(){return ${stateJs}.state==='idle'})()`, HANGUP_WAIT_S * 1000, 'завершения со стороны iOS'); step(tag + ': iOS положил трубку', true); }
+      catch (e) { step(tag + ': iOS положил трубку', false, e.message); await hangup(); }
+    }
+  }
 }
 async function hangup() {
   const ok = await ev(`(function(){if(window.L2Call&&window.L2Call.hangup())return true;var b=[...document.querySelectorAll('#controls button')].find(function(b){return /call_end/.test(b.textContent)});if(b){b.click();return true}return false})()`).catch(() => false);

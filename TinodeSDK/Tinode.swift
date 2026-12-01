@@ -1337,6 +1337,13 @@ public class Tinode {
         get { Linia2LongPoll.linia2StickySeconds }
         set { Linia2LongPoll.linia2StickySeconds = newValue }
     }
+    /// LINIA2 (1025): настройки устойчивого long-polling (features.lpResilient / lpPollTimeoutS / lpKeepaliveS / lpH3FallbackH2).
+    public static func linia2ConfigureLongPoll(resilient: Bool, pollTimeout: TimeInterval, keepalive: TimeInterval, h3FallbackH2: Bool) {
+        Linia2LongPoll.linia2Resilient = resilient
+        Linia2LongPoll.linia2PollTimeoutS = pollTimeout
+        Linia2LongPoll.linia2KeepaliveS = keepalive
+        Linia2LongPoll.linia2H3FallbackH2 = h3FallbackH2
+    }
 
     /// LINIA2 (next24): пинг сигнализации (веб-сокет — ping/pong, long-polling — свежесть опроса) без блокировки
     /// вызывающего потока. done — с любого потока.

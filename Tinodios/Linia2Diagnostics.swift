@@ -327,7 +327,17 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
     /// Первым делом в didFinishLaunching.
     func start() {
         // События сокета/входа из TinodeSDK — в журнал (первые 150 за запуск — их хватает на разбор входа).
-        Tinode.linia2Event = { name, extra in Linia2LaunchLog.shared.step("net-" + name, extra) }
+        Tinode.linia2Event = { name, extra in
+            Linia2LaunchLog.shared.step("net-" + name, extra)
+            // LINIA2 (1025): сбои long-polling во время звонка — и в call_diag.
+            if name == "lp-timeout" || name == "lp-retry" || name == "lp-h2-fallback" || name == "lp-error" {
+                var ev = extra
+                ev["type"] = name
+                DispatchQueue.main.async {
+                    if let vc = Linia2CallCenter.shared.active, !vc.closed { vc.diag?.add(ev) }
+                }
+            }
+        }
         queue.sync {
             guard let dir = Self.dir, let cur = curURL, let prev = prevURL else { return }
             let fm = FileManager.default

@@ -1067,6 +1067,38 @@ final class TinodiosUITests: XCTestCase {
 
     func test00_CallToWebPeer() throws {
         guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        try callWebPeer(tag: "call")
+    }
+
+    /// LINIA2 (1025): звонок веб-собеседнику при сигнализации Tinode по long-polling (WebSocket «заблокирован»); если веб умеет
+    /// call-sig — первый offer НЕ уходит через Tinode (эмуляция провала 1024), только через call-sig. Должен соединиться.
+    func test00b_CallToWebPeerOfferViaCallSigOnLongPoll() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-block-ws"]
+        // Веб-собеседник умеет call-sig — первый offer не уходит через Tinode (иначе — только LP + call-sig параллельно).
+        if env["L2_WEB_CALLSIG"] == "1" { app.launchArguments += ["-l2-test-drop-tinode-offer"] }
+        try callWebPeer(tag: "call-sig-lp")
+    }
+
+    /// LINIA2 (1025): медиа не идёт (исходящий RTP остановлен) — через 15 с «Не удалось соединиться: нет связи» и «Перезвонить»;
+    /// веб-собеседник получает отбой.
+    func test00c_CallToWebPeerNoMediaFails() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-test-no-media"]
+        let state = try startWebPeerCall(tag: "nomedia")
+        let failed = NSPredicate(format: "label BEGINSWITH 'Не удалось соединиться'")
+        expectation(for: failed, evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        screenshot("nomedia-failed")
+        XCTAssertFalse(state.label.hasPrefix("Разговор"), "таймер «Разговор» без медиа")
+        XCTAssertTrue(any("l2.call.retry").waitForExistence(timeout: 3), "нет кнопки «Перезвонить»")
+        sleep(2)
+        any("l2.call.hangup").tap()
+        sleep(2)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+
+    private func startWebPeerCall(tag: String) throws -> XCUIElement {
         openPeerChat()
         let call = app.buttons["l2.chat.call"].firstMatch.exists ? app.buttons["l2.chat.call"].firstMatch : app.navigationBars.buttons["Позвонить"].firstMatch
         wait(call, "кнопка звонка в шапке чата").tap()
@@ -1077,19 +1109,25 @@ final class TinodiosUITests: XCTestCase {
         if allowMic.waitForExistence(timeout: 4) { allowMic.tap(); sleep(1); dismissSpringboardAlerts() }
         let state = any("l2.call.state")
         wait(state, "экран звонка", timeout: 20)
-        screenshot("call-dialing")
-        let connected = NSPredicate(format: "label BEGINSWITH 'Идёт звонок'")
+        screenshot(tag + "-dialing")
+        return state
+    }
+
+    private func callWebPeer(tag: String) throws {
+        let state = try startWebPeerCall(tag: tag)
+        // LINIA2 (1025): «Разговор мм:сс» (таймер по медиа); прежний текст — «Идёт звонок» (callTimerOnMedia=false).
+        let connected = NSPredicate(format: "label BEGINSWITH 'Идёт звонок' OR label BEGINSWITH 'Разговор'")
         expectation(for: connected, evaluatedWith: state)
         waitForExpectations(timeout: 90)
         sleep(5)
-        screenshot("call-connected")
+        screenshot(tag + "-connected")
         XCTAssertTrue(any("l2.call.hangup").exists, "нет кнопки «Положить трубку»")
         XCTAssertTrue(any("l2.call.mic").exists, "нет кнопки микрофона")
         any("l2.call.mic").tap(); sleep(1); any("l2.call.mic").tap()
         any("l2.call.hangup").tap()
         sleep(3)
         XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
-        screenshot("call-ended")
+        screenshot(tag + "-ended")
     }
 
     // MARK: - 7б. Профиль: псевдоним сохраняется (L2_PROFEDIT); «Звонки» → ⓘ «О звонке» (L2_CALLINFO)

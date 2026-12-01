@@ -802,7 +802,9 @@ extension CallManager: CallManagerImpl {
         // LINIA2: экран звонка создаётся сразу (даже на заблокированном экране / в фоне) — звонок
         // соединяется без открытия приложения; экран виден, когда пользователь его откроет.
         Linia2CallCenter.shared.openIncoming(call)
-        watchForOffer(call.uuid, attempt: 0)
+        // LINIA2 (1025): переподключение сигнализации при «нет offer» — только по флагу (во время установки звонка сокет
+        // не рвём: новая сессия теряет сигналы звонка в Tinode; offer дочитывается из call-sig, offer-req — экраном).
+        if Linia2CallFlags.noOfferReconnect { watchForOffer(call.uuid, attempt: 0) }
         return true
     }
 
