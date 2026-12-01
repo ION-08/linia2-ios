@@ -640,10 +640,6 @@ final class Linia2VersionsTests: XCTestCase {
     // MARK: LINIA2 (1025): вылет 1024 — {meta sub} без topic (MeTopic.routeMetaSub: sub.topic!)
 
     func testMeSubWithoutTopicDoesNotCrash() throws {
-        // Tinode читает версию из Info.plist (kLibVersion) — без неё (хост без Info) тест не запускаем.
-        guard Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") is String else {
-            throw XCTSkip("нет CFBundleShortVersionString в главном бандле")
-        }
         let tinode = Tinode(for: "l2-test", authenticateWith: "key")
         let me = DefaultMeTopic(tinode: tinode)
         let json = #"{"topic":"me","ts":"2026-12-01T10:00:00.000Z","sub":[{"user":"usrX","deleted":"2026-12-01T09:00:00.000Z"},{"user":"usrY","updated":"2026-12-01T09:00:00.000Z"},{"updated":"2026-12-01T09:00:00.000Z"}]}"#

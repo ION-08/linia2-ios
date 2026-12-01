@@ -173,7 +173,8 @@ public class Tinode {
 
     let kProtocolVersion = "0"
     let kVersion = "0.23"
-    let kLibVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as! String
+    // LINIA2 (1025): без «as!» — в бандле без версии (тест-хост, расширение) это был бы вылет.
+    let kLibVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0"
 
     public var OsVersion: String = ""
 
