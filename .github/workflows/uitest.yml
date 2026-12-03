@@ -32,6 +32,10 @@ on:
         description: "Только замер скорости и плавности (TinodiosUITestsPerf) на iPhone SE — машина bgfg"
         type: boolean
         default: false
+      perf_ab:
+        description: "Диагностика (вместе с tests): тесты по 3 раза с выключенными (-l2-feature-off=perfMetrics) и включёнными замерами скорости"
+        type: boolean
+        default: false
       tests:
         description: "Только эти XCUITest (класс/метод через пробел, напр. TinodiosUITests/test25b_InputBarAboveKeyboard) + юнит-тесты, машина main"
         type: string
@@ -255,6 +259,21 @@ jobs:
             SEL="-only-testing:TinodiosUITests/Linia2LaunchTests/test9_ColdStartUnderNetworkPathStorm -only-testing:TinodiosUITests/Linia2LaunchTests/test1_ColdStartWithUnreadBotMessages -only-testing:TinodiosUITests/Linia2LaunchTests/test6_StartWithServerUnreachable -only-testing:TinodiosUITests/Linia2LaunchTests/testZ_WebSocketBlockedFallsBackToLongPoll"
           else
             SEL="-only-testing:TinodiosUITests -skip-testing:TinodiosUITests/Linia2CallTests -skip-testing:TinodiosUITests/Linia2CallPeerTests -skip-testing:TinodiosUITests/Linia2DesignShots -skip-testing:TinodiosUITests/Linia2LaunchTests -skip-testing:TinodiosUITests/Linia2PanicTests -skip-testing:TinodiosUITests/Linia2GuestLinkCallTests -skip-testing:TinodiosUITests/TinodiosUITestsPerf"
+          fi
+          if [ "${{ inputs.perf_ab }}" = "true" ] && [ -n "${{ inputs.tests }}" ]; then
+            # 1027: вклад замеров скорости — каждый тест 3 раза подряд без перезапусков: замеры выключены, затем включены.
+            RC=0
+            for OFF in 1 0; do
+              TEST_RUNNER_L2_PERF_OFF=$OFF xcodebuild test -workspace Tinodios.xcworkspace -scheme Tinodios -configuration Release \
+                -destination "platform=iOS Simulator,id=$UDID" $SEL -parallel-testing-enabled NO -test-iterations 3 \
+                -resultBundlePath "$RUNNER_TEMP/ab-$OFF.xcresult" ENABLE_TESTABILITY=YES \
+                CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+                > "$RUNNER_TEMP/ab-$OFF.log" 2>&1 || RC=1
+              { echo "### Замеры скорости $([ $OFF = 1 ] && echo ВЫКЛЮЧЕНЫ || echo ВКЛЮЧЕНЫ)"; echo '```';
+                grep -E "L2TIMING|Test Case .* (passed|failed)|error:" "$RUNNER_TEMP/ab-$OFF.log" | grep -v "^ *t =" | cut -c1-220; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            done
+            cat "$RUNNER_TEMP"/ab-*.log > "$RUNNER_TEMP/test.log"
+            exit $RC
           fi
           xcodebuild test \
             -workspace Tinodios.xcworkspace -scheme Tinodios -configuration Release \

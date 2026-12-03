@@ -18,6 +18,11 @@ final class TinodiosUITestsPerf: Linia2CallTestBase {
     private var perfName: String { env["L2_PERF_PEER_NAME"] ?? "Скорость CI" }
     private let lastText = "Скорость: последнее сообщение"
 
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        app.launchArguments += ["-l2-perf-signposts"]   // интервалы приложения для XCTOSSignpostMetric / Instruments
+    }
+
     private func out(_ key: String, _ v: Double) {
         print(String(format: "L2-PERF %@ %.1f", key, v))
     }

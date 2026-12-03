@@ -26,7 +26,16 @@ import os
 import UIKit
 
 enum Linia2Perf {
-    static var enabled: Bool { Linia2Config.shared.feature("perfMetrics") }
+    /// По умолчанию включено; автотест может выключить: -l2-feature-off=perfMetrics.
+    static var enabled: Bool { Linia2Config.shared.feature("perfMetrics", default: true) }
+    /// os_signpost (Instruments, XCTOSSignpostMetric) — только в отладочной сборке или с -l2-perf-signposts (тест скорости).
+    static let signposts: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return ProcessInfo.processInfo.arguments.contains("-l2-perf-signposts")
+        #endif
+    }()
     static let signposter = OSSignposter(subsystem: "info.codix.liniya2", category: "perf")
 
     // MARK: Начало отсчёта
@@ -75,8 +84,10 @@ enum Linia2Perf {
         // Запуск в фоне (push, VoIP) — время запуска не меряем.
         coldForeground = UIApplication.shared.applicationState != .background
         guard coldForeground else { return }
-        launchState = signposter.beginInterval("launch")
-        listState = signposter.beginInterval("chatlist")
+        if signposts {
+            launchState = signposter.beginInterval("launch")
+            listState = signposter.beginInterval("chatlist")
+        }
         // Второй тик таймера кадров — первый кадр уже на экране (запас ~1 кадр).
         Linia2OneFrame.after(ticks: 2) {
             let ms = Int(Date().timeIntervalSince(origin) * 1000)
@@ -114,7 +125,7 @@ enum Linia2Perf {
         if let s = openState { signposter.endInterval("chat-open", s) }
         if let id = mxOpenID { mxSignpost(.end, log: mxLog, name: "chat-open", signpostID: id) }
         openT0 = Date()
-        openState = signposter.beginInterval("chat-open")
+        openState = signposts ? signposter.beginInterval("chat-open") : nil
         let id = OSSignpostID(log: mxLog)
         mxOpenID = id
         mxSignpost(.begin, log: mxLog, name: "chat-open", signpostID: id)
@@ -330,7 +341,9 @@ final class Linia2ScrollHitch: NSObject {
         stop()
         kind = k
         lastTs = 0
-        interval = k == "feed" ? Linia2Perf.signposter.beginInterval("scroll-feed") : Linia2Perf.signposter.beginInterval("scroll-list")
+        if Linia2Perf.signposts {
+            interval = k == "feed" ? Linia2Perf.signposter.beginInterval("scroll-feed") : Linia2Perf.signposter.beginInterval("scroll-list")
+        }
         let l = CADisplayLink(target: self, selector: #selector(Linia2ScrollHitch.tick(_:)))
         l.add(to: .main, forMode: .common)
         link = l
