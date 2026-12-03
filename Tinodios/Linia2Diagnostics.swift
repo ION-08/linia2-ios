@@ -423,6 +423,7 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
     /// Вход выполнен — отправить журнал прошлого запуска.
     func onLogin() {
         Linia2CrashCatcher.uploadPending()
+        queue.async { self.sendPerfPending() }   // отчёты MetricKit о скорости, не ушедшие раньше
         queue.async {
             guard !self.uploadedPrev, let prev = self.prevURL, let data = try? Data(contentsOf: prev) else { return }
             self.uploadedPrev = true
@@ -496,7 +497,37 @@ final class Linia2LaunchLog: NSObject, MXMetricManagerSubscriber {
 
     // MARK: MetricKit
 
-    func didReceive(_ payloads: [MXMetricPayload]) {}
+    /// LINIA2 (1027): MXMetricPayload (раз в сутки) — запуск, hitch, зависания, память → call-diag topic «perf».
+    func didReceive(_ payloads: [MXMetricPayload]) { Linia2Perf.didReceive(payloads) }
+
+    private let kPerfPending = "linia2.perf.pending"
+    private var perfSending = false   // только на queue
+
+    /// LINIA2 (1027): отчёты MetricKit о скорости — sid «perf-ios-<id>», topic «perf». Не ушли (нет входа/сети) —
+    /// сохраняются (до 10) и отправляются после следующего входа.
+    func uploadPerf(_ events: [[String: Any]]) {
+        queue.async {
+            var all = (UserDefaults.standard.array(forKey: self.kPerfPending) as? [[String: Any]]) ?? []
+            all.append(contentsOf: events)
+            all = Array(all.suffix(10))
+            UserDefaults.standard.set(all, forKey: self.kPerfPending)
+            self.sendPerfPending()
+        }
+    }
+
+    private func sendPerfPending() {
+        guard !perfSending, let all = UserDefaults.standard.array(forKey: kPerfPending) as? [[String: Any]], !all.isEmpty else { return }
+        perfSending = true
+        let rid = String(UUID().uuidString.prefix(12)).lowercased()
+        upload(sid: "perf-ios-" + rid, topic: "perf", events: all) { ok in
+            self.queue.async {
+                self.perfSending = false
+                guard ok else { return }
+                let now = (UserDefaults.standard.array(forKey: self.kPerfPending) as? [[String: Any]]) ?? []
+                UserDefaults.standard.set(Array(now.dropFirst(all.count)), forKey: self.kPerfPending)
+            }
+        }
+    }
 
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         var events: [[String: Any]] = []

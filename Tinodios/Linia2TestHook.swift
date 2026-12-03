@@ -352,6 +352,6 @@ enum Linia2TestHook {
             ("queued", c["queued"] ?? -1), ("oldf", wiped ? oldFiles().count : -1),
             ("copyrows", copy["rows"] ?? -1), ("copyplain", copy["plain"] ?? -1), ("copyread", copy["read"] ?? -1),
         ]
-        return parts.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
+        return (parts + Linia2Perf.probe()).map { "\($0.0)=\($0.1)" }.joined(separator: " ")
     }
 }

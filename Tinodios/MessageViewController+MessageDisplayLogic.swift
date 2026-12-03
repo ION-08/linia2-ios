@@ -132,6 +132,7 @@ extension MessageViewController: MessageDisplayLogic {
 
         // Both empty: no change.
         guard !oldData.isEmpty || !newData.isEmpty else { return }
+        if !newData.isEmpty { Linia2Perf.chatMessagesShown(newData.count) }   // LINIA2 (1027): chat-open-ms
 
         if l2FeedFast {
             l2DisplayFast(old: oldData, new: newData, scroll: scrollToMostRecentMessage)

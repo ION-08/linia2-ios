@@ -193,6 +193,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         Linia2LaunchLog.shared.measure("storage-start") { Linia2Storage.start() }
         // LINIA2: удалённые настройки (цвета, тексты, функции) — до применения темы.
         Linia2LaunchLog.shared.measure("config-start") { Linia2Config.shared.start() }
+        Linia2Perf.launchBegan()   // LINIA2 (1027): первый кадр, список чатов (features.perfMetrics), os_signpost
         Linia2Transports.shared.start()   // LINIA2 (1019): маршруты канала (ws / lp-h3 / lp, зеркала) — до первого подключения
         DispatchQueue.main.async { Linia2Failover.shared.start() }   // LINIA2_FAILOVER: резервные адреса + «Подключение…»
         // LINIA2: тема и акцент.
@@ -272,6 +273,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         Linia2LaunchLog.shared.step("background")
+        Linia2Perf.flushSession()   // LINIA2 (1027): итог сеанса — hitch прокрутки, открытие чатов, пик памяти
         // LINIA2 (1025): фон прожил 10 с — «чистый» уход (без шага bg-alive последний шаг background = вероятный вылет).
         var bgTask: UIBackgroundTaskIdentifier = .invalid
         bgTask = application.beginBackgroundTask(withName: "l2-bg-alive") {
@@ -308,6 +310,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationWillTerminate(_ application: UIApplication) {
         Linia2LaunchLog.shared.step("terminate")
+        Linia2Perf.flushSession()
         // LINIA2: приложение закрыли (смахнули) во время звонка — завершить звонок в CallKit и у собеседника,
         // иначе на iPhone оставался «идущий звонок» с бегущими секундами.
         Cache.callManager.endForTermination()
