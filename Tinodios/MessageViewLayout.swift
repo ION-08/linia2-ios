@@ -345,9 +345,9 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
 
 enum Linia2FeedFast {
     /// Флаг читается при открытии чата (в течение жизни экрана не меняется).
-    /// 1027: по умолчанию выключено (в полном прогоне UI-тестов короткая лента не листалась протяжкой к старым);
+    /// 1027 вышла с выключенным; в next28 по умолчанию снова включено (проверка исправления короткой ленты);
     /// включается с сервера features.feedFast = true, в автотестах -l2-feature-on=feedFast.
-    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: false) }
+    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: true) }
 
     static let signposter = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "linia2", category: "feed")
 
@@ -361,7 +361,7 @@ enum Linia2FeedFast {
         let text = s()
         DispatchQueue.main.async {
             events.append(text)
-            if events.count > 24 { events.removeFirst(events.count - 24) }
+            if events.count > 40 { events.removeFirst(events.count - 40) }
         }
     }
 

@@ -498,6 +498,7 @@ class MessageViewController: UIViewController {
             layout.delegate = self
             layout.l2Fast = l2FeedFast
         }
+        collectionView?.l2FastPan = l2FeedFast
         if Linia2TestHook.enabled {
             Linia2FeedFast.probe = { [weak self] in self?.l2FeedDiag() ?? "none" }
         }
@@ -1525,6 +1526,14 @@ extension MessageViewController: UICollectionViewDelegate {
                 self.goToLatestButton.isHidden = isHidden
             }, completion: nil)
         }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        Linia2FeedFast.note("drag:begin,off=\(Int(scrollView.contentOffset.y))")
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        Linia2FeedFast.note("drag:end,off=\(Int(scrollView.contentOffset.y)),h=\(Int(scrollView.contentSize.height))")
     }
 
     /// LINIA2: кружок ушёл за экран — стоп (если он не переехал в новую ячейку того же сообщения).

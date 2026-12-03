@@ -14,6 +14,8 @@ class MessageView: UICollectionView {
 
     weak var cellDelegate: MessageCellDelegate?
     weak var foregroundView: UIView?
+    /// LINIA2 (feedFast): прокрутка начинается с любого места ленты, а не только с ячейки.
+    var l2FastPan = false
 
     // MARK: - Initializers
 
@@ -83,7 +85,18 @@ extension MessageView {
 
     /// Handle gesture, return true when gestureRecognizer's touch point is in a cell.
     override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-        return indexPathForItem(at: gesture.location(in: self)) != nil
+        if l2FastPan && gesture === panGestureRecognizer {
+            // LINIA2 (feedFast): прокрутка ленты — с любого места (зазоры между пузырями, поля, пустое место
+            // короткой ленты), как в Telegram; раньше протяжка мимо ячейки не листала ленту.
+            let ok = super.gestureRecognizerShouldBegin(gesture)
+            Linia2FeedFast.note("pan:y=\(Int(gesture.location(in: self).y)),cell=\(indexPathForItem(at: gesture.location(in: self))?.item ?? -1),ok=\(ok ? 1 : 0),off=\(Int(contentOffset.y))")
+            return ok
+        }
+        let ip = indexPathForItem(at: gesture.location(in: self))
+        if gesture === panGestureRecognizer {
+            Linia2FeedFast.note("pan:y=\(Int(gesture.location(in: self).y)),cell=\(ip?.item ?? -1),off=\(Int(contentOffset.y))")
+        }
+        return ip != nil
     }
 
     /// Show notification that the conversation is empty
