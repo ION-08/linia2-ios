@@ -95,6 +95,7 @@ final class Linia2Config {
     static func handlePush(_ userInfo: [AnyHashable: Any]) -> Bool {
         guard userInfo["l2cfg"] != nil else { return false }
         shared.fetch()
+        Linia2Update.shared.checkFromPush()   // LINIA2 (1028): новая версия публикуется тем же push
         return true
     }
 

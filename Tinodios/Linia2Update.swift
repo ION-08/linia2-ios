@@ -21,7 +21,11 @@ final class Linia2Update {
     static let shared = Linia2Update()
 
     private static let kSkipped = "linia2.update.skipped"
-    private static let minInterval: TimeInterval = 30 * 60
+    /// LINIA2 (1028): проверка при каждом возврате в приложение, но не чаще раза в 60 с (было 30 мин —
+    /// владелец не увидел окно обновления); тихий push о новом app-config — проверка сразу.
+    private static let minInterval: TimeInterval = 60
+    /// Тихий push пришёл, когда приложение не активно — проверить при следующем возврате без интервала.
+    private var forceOnActive = false
 
     private var lastCheck = Date.distantPast
     private var inFlight = false
@@ -47,10 +51,26 @@ final class Linia2Update {
         started = true
         if uiTest && fakeJSON == nil { return }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.check(force: false)
+            guard let self = self else { return }
+            let force = self.forceOnActive
+            self.forceOnActive = false
+            self.check(force: force)
         }
         // Первая проверка — после заставки и восстановления сессии.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.check(force: true) }
+    }
+
+    /// Тихий push «config/versions» (fcm_send_config при публикации app-config) — проверить версии сразу
+    /// (или при ближайшем возврате в приложение).
+    func checkFromPush() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.started else { return }
+            if UIApplication.shared.applicationState == .active {
+                self.check(force: true)
+            } else {
+                self.forceOnActive = true
+            }
+        }
     }
 
     private var inCall: Bool {
