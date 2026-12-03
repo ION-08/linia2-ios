@@ -121,6 +121,32 @@ final class L2PeerClient {
         fire("note", ["topic": topic, "what": "read", "seq": seq])
     }
 
+    /// LINIA2 (1027): пачка сообщений без ожидания ответа на каждое (как бот или вход после оффлайна);
+    /// затем собрать ctrl всех и вернуть seq по порядку.
+    func publishBurst(_ topic: String, texts: [String], timeout: TimeInterval = 120) -> [Int] {
+        var pending: [String: Int] = [:]
+        for (i, t) in texts.enumerated() {
+            nextId += 1
+            let id = String(nextId)
+            let body: [String: Any] = ["pub": ["id": id, "topic": topic, "noecho": true, "head": [String: Any](), "content": t]]
+            guard let raw = try? JSONSerialization.data(withJSONObject: body), let s = String(data: raw, encoding: .utf8) else { continue }
+            let sem = DispatchSemaphore(value: 0)
+            task.send(.string(s)) { _ in sem.signal() }
+            _ = sem.wait(timeout: .now() + 10)
+            pending[id] = i
+        }
+        var seqs = [Int?](repeating: nil, count: texts.count)
+        let end = Date().addingTimeInterval(timeout)
+        while !pending.isEmpty && Date() < end {
+            guard let m = receiveOne(timeout: max(0.5, end.timeIntervalSinceNow)) else { continue }
+            if let d = m["data"] as? [String: Any] { datas.append(d) }
+            if let c = m["ctrl"] as? [String: Any], let id = c["id"] as? String, let i = pending.removeValue(forKey: id) {
+                seqs[i] = (c["params"] as? [String: Any])?["seq"] as? Int
+            }
+        }
+        return seqs.compactMap { $0 }
+    }
+
     @discardableResult
     func publish(_ topic: String, content: Any, head: [String: Any]) -> Int? {
         let body: [String: Any] = ["topic": topic, "noecho": true, "head": head, "content": content]
@@ -832,6 +858,128 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
             XCTAssertNotEqual(v.value as? String, "играет", "голосовое заиграло само при открытии")
             usleep(500_000)
         }
+    }
+
+    // MARK: - LINIA2 (1027): лента под пачкой из 200 входящих (features.feedFast)
+
+    /// feedFast=true: 200 входящих пачкой — без пропусков, дублей и прыжков позиции; галочки и реакции обновляются.
+    func testL1_FeedBurst200Fast() throws {
+        try feedBurst(fast: true)
+    }
+
+    /// То же при feedFast=false (старое поведение): без дублей и потерь в загруженном окне, галочки и реакции.
+    func testL2_FeedBurst200Legacy() throws {
+        app.launchArguments.append("-l2-feature-off=feedFast")
+        try feedBurst(fast: false)
+    }
+
+    /// Состояние ленты из приложения («l2.test.feed»): ff, n, dup, unsorted, off, h, seqs=…
+    private func feedProbe() -> [String: String] {
+        let v = any("l2.test.feed").value as? String ?? ""
+        var out: [String: String] = [:]
+        for part in v.split(separator: " ") {
+            if let eq = part.firstIndex(of: "=") { out[String(part[..<eq])] = String(part[part.index(after: eq)...]) }
+        }
+        return out
+    }
+
+    private func feedSeqs() -> [Int] {
+        (feedProbe()["seqs"] ?? "").split(separator: ",").compactMap { Int($0) }
+    }
+
+    private func waitFeedHas(_ seq: Int, _ what: String, timeout: TimeInterval = 60) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end && !feedSeqs().contains(seq) { usleep(500_000) }
+        if !feedSeqs().contains(seq) { screenshot("НЕТ-" + what) }
+        XCTAssertTrue(feedSeqs().contains(seq), "\(what): seq \(seq) нет в ленте; \(String((any("l2.test.feed").value as? String ?? "").prefix(300)))")
+    }
+
+    private func attachFeed(_ name: String) {
+        let att = XCTAttachment(string: any("l2.test.feed").value as? String ?? "none")
+        att.name = name
+        att.lifetime = .keepAlways
+        add(att)
+    }
+
+    private func feedBurst(fast: Bool) throws {
+        forceNext25()
+        openPeerChat()
+        let (b, topic) = try peer()
+        XCTAssertEqual(feedProbe()["ff"], fast ? "1" : "0", "флаг feedFast в приложении не тот")
+        let run = Self.stamp + "-" + String(Int.random(in: 100...999))
+
+        // 1) Пачка из 200 входящих.
+        let tag = "Пачка" + run
+        let seqs = b.publishBurst(topic, texts: (0..<200).map { "\(tag)-\($0)" })
+        XCTAssertEqual(seqs.count, 200, "собеседник отправил не все 200 сообщений")
+        guard let last = seqs.last else { return }
+        waitFeedHas(last, "последнее сообщение пачки")
+        sleep(2)
+        attachFeed(fast ? "feed-after-burst-fast" : "feed-after-burst-legacy")
+        let p = feedProbe()
+        XCTAssertEqual(p["dup"], "0", "дубли сообщений в ленте")
+        XCTAssertEqual(p["unsorted"], "0", "порядок сообщений нарушен")
+        let have = Set(feedSeqs())
+        if fast {
+            let missing = seqs.filter { !have.contains($0) }
+            XCTAssertTrue(missing.isEmpty, "пропали сообщения пачки: \(missing.prefix(20))")
+        } else {
+            // Старое поведение держит последнее окно (24 и больше) — внутри него без пропусков.
+            let tail = Array(seqs.suffix(20))
+            XCTAssertTrue(tail.allSatisfy { have.contains($0) }, "в окне ленты пропали последние сообщения пачки")
+        }
+        let lastLabel = labelContains("\(tag)-199")
+        wait(lastLabel, "последнее сообщение пачки на экране", timeout: 15)
+        screenshot(fast ? "feed-burst-fast" : "feed-burst-legacy")
+
+        // 2) Своё сообщение: галочка «прочитано» и реакция собеседника — точечно, без перезахода.
+        let mine = "Лента " + run
+        send(mine)
+        sleep(2)
+        b.fetchLatest(topic)
+        let mySeq = b.datas.compactMap { d -> Int? in
+            guard let c = d["content"] as? String, c == mine else { return nil }
+            return d["seq"] as? Int
+        }.max()
+        guard let ms = mySeq else { XCTFail("собеседник не получил сообщение"); return }
+        b.noteRead(topic, seq: ms)
+        let marker = any("l2.delivery.\(ms)")
+        let readEnd = Date().addingTimeInterval(20)
+        while Date() < readEnd && (marker.value as? String) != "прочитано" { usleep(500_000) }
+        XCTAssertEqual(marker.value as? String, "прочитано", "галочка «прочитано» не обновилась")
+        let e = "👍"
+        b.publish(topic, content: e, head: ["reply": String(ms), "linia2-react": e])
+        let cell = app.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", mine)).firstMatch
+        wait(cell.descendants(matching: .any)["l2.reaction.\(e)"].firstMatch, "реакция собеседника под своим сообщением", timeout: 20)
+        screenshot(fast ? "feed-receipt-reaction-fast" : "feed-receipt-reaction-legacy")
+
+        // 3) Прокрутка вверх по пачке и новые входящие: читаемое место не прыгает (feedFast).
+        let feed = app.collectionViews.firstMatch
+        for _ in 0..<3 { feed.swipeDown(velocity: .fast); sleep(1) }
+        sleep(2)
+        let off0 = Int(feedProbe()["off"] ?? "") ?? -1
+        let tag2 = "Ещё" + run
+        let more = b.publishBurst(topic, texts: (0..<10).map { "\(tag2)-\($0)" })
+        XCTAssertEqual(more.count, 10, "собеседник отправил не все 10 сообщений")
+        if let l2 = more.last { waitFeedHas(l2, "новые сообщения при прокрутке вверх") }
+        sleep(2)
+        let off1 = Int(feedProbe()["off"] ?? "") ?? -1
+        attachFeed(fast ? "feed-scrolled-fast" : "feed-scrolled-legacy")
+        screenshot(fast ? "feed-scrolled-new-fast" : "feed-scrolled-new-legacy")
+        if fast {
+            XCTAssertTrue(abs(off1 - off0) <= 2, "позиция ленты прыгнула при новых сообщениях: \(off0) → \(off1)")
+        }
+        // Обратно вниз — всё на месте, дублей нет.
+        for _ in 0..<6 { feed.swipeUp(velocity: .fast); usleep(500_000) }
+        sleep(2)
+        let p2 = feedProbe()
+        XCTAssertEqual(p2["dup"], "0", "дубли после прокрутки")
+        XCTAssertEqual(p2["unsorted"], "0", "порядок после прокрутки")
+        if fast {
+            let have2 = Set(feedSeqs())
+            XCTAssertTrue((seqs + more).allSatisfy { have2.contains($0) }, "после прокрутки пропали сообщения")
+        }
+        attachFeed(fast ? "feed-final-fast" : "feed-final-legacy")
     }
 
     // MARK: - Самоуничтожение: включить → отправить → прочитали → исчезло

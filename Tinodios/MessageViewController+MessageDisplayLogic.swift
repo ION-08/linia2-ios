@@ -75,12 +75,20 @@ extension MessageViewController: MessageDisplayLogic {
         if selected >= 0 && selected < pins.count {
             self.pinnedSelectionIndex = selected
         }
+        if l2FeedFast {
+            l2RefreshPinnedHeader()   // feedFast: только плашка, без перерисовки всех ячеек
+            return
+        }
         collectionView.reloadSections(IndexSet(integer: 0))
         collectionView.layoutIfNeeded()
     }
 
     func reloadPinned(forSeq seq: Int) {
         if self.pinnedMessageSeqs.contains(where: { $0 == seq }) {
+            if l2FeedFast {
+                l2RefreshPinnedHeader()
+                return
+            }
             collectionView.reloadSections(IndexSet(integer: 0))
             collectionView.layoutIfNeeded()
         }
@@ -105,6 +113,12 @@ extension MessageViewController: MessageDisplayLogic {
 
     func reloadAllMessages() {
         assert(Thread.isMainThread)
+        if l2FeedFast {
+            // feedFast: подписки/отметки — перенастроить существующие ячейки, без пересоздания и пересчёта раскладки.
+            l2ReconfigureExisting(Array(0 ..< messages.count))
+            linia2ProcessBurn(messages.compactMap { $0 as? StoredMessage })
+            return
+        }
         collectionView.reloadSections(IndexSet(integer: 0))
         linia2ProcessBurn(messages.compactMap { $0 as? StoredMessage })   // прочитали — удалить сообщения режима
     }
@@ -118,6 +132,11 @@ extension MessageViewController: MessageDisplayLogic {
 
         // Both empty: no change.
         guard !oldData.isEmpty || !newData.isEmpty else { return }
+
+        if l2FeedFast {
+            l2DisplayFast(old: oldData, new: newData, scroll: scrollToMostRecentMessage)
+            return
+        }
 
         self.messageSeqIdIndex = newData.enumerated().reduce([Int: Int]()) { (dict, item) -> [Int: Int] in
             var dict = dict
@@ -203,6 +222,11 @@ extension MessageViewController: MessageDisplayLogic {
     func reloadMessages(fromSeqId loId: Int, toSeqId hiId: Int) {
         assert(Thread.isMainThread)
         guard self.collectionView != nil else { return }
+        if l2FeedFast {
+            l2UpdateMarkers(fromSeqId: loId, toSeqId: hiId)
+            linia2ProcessBurn(messages.compactMap { $0 as? StoredMessage })   // прочитали — удалить сообщения режима
+            return
+        }
         let hiIdUpper = hiId + 1
         let rowIds = (loId..<hiIdUpper).map { self.messageSeqIdIndex[$0] }.filter { $0 != nil }
         self.collectionView.reloadItems(at: rowIds.map { IndexPath(item: $0!, section: 0) })
@@ -267,5 +291,274 @@ extension MessageViewController: MessageDisplayLogic {
             self.sendMessageBar.togglePendingPreviewBar(withMessage: preview, onAction: action)
         }
         self.reloadInputViews()
+    }
+}
+
+// MARK: - LINIA2 (1027): features.feedFast — плавная лента
+
+/// Параметры замера пузыря: совпали (и объект сообщения тот же) — размер берётся из кэша.
+struct L2MeasureKey: Equatable {
+    let maxWidth: CGFloat
+    let category: UIContentSizeCategory
+    let avatars: Bool
+    let progress: Bool
+    let forcedBelow: Bool
+    let status: Int?
+    let seq: Int
+    let epoch: Int
+}
+
+final class L2MeasureEntry {
+    weak var message: StoredMessage?
+    let key: L2MeasureKey
+    let size: CGSize
+    let timeInline: Bool
+    init(message: StoredMessage, key: L2MeasureKey, size: CGSize, timeInline: Bool) {
+        self.message = message
+        self.key = key
+        self.size = size
+        self.timeInline = timeInline
+    }
+}
+
+extension MessageViewController {
+    /// Размер пузыря и «время на последней строке» — из кэша, если сообщение и условия замера не менялись.
+    func l2ContainerSize(for message: Message, avatarsVisible: Bool, progressVisible: Bool) -> (size: CGSize, timeInline: Bool) {
+        guard let sm = message as? StoredMessage, !Linia2StaleCall.mayChange(sm) else {
+            let size = calcContainerSize(for: message, avatarsVisible: avatarsVisible, progressVisible: progressVisible)
+            return (size, textSizeHelper.lastTimeInline)
+        }
+        let key = L2MeasureKey(
+            maxWidth: calcMaxContentWidth(for: message, avatarsVisible: avatarsVisible),
+            category: traitCollection.preferredContentSizeCategory,
+            avatars: avatarsVisible, progress: progressVisible,
+            forcedBelow: Linia2TimeGap.forcedBelow(topic: topicName, seq: message.seqId),
+            status: sm.status, seq: sm.seqId, epoch: l2LayoutEpoch)
+        let id = ObjectIdentifier(sm)
+        // Текст (cachedContent) мог быть сброшен (поворот, тема) — тогда замер заново, он же форматирует текст.
+        if let e = l2MeasureCache[id], e.message === sm, e.key == key, sm.cachedContent != nil {
+            return (e.size, e.timeInline)
+        }
+        let size = calcContainerSize(for: message, avatarsVisible: avatarsVisible, progressVisible: progressVisible)
+        let timeInline = textSizeHelper.lastTimeInline
+        l2MeasureCache[id] = L2MeasureEntry(message: sm, key: key, size: size, timeInline: timeInline)
+        if l2MeasureCache.count > 2 * messages.count + 200 {
+            l2MeasureCache = l2MeasureCache.filter { $0.value.message != nil }
+        }
+        return (size, timeInline)
+    }
+
+    /// Тема, Dynamic Type, поворот: пересчитать все размеры и всю раскладку.
+    func l2InvalidateAllMeasurements() {
+        l2LayoutEpoch += 1
+        l2MeasureCache.removeAll()
+        (collectionView?.collectionViewLayout as? MessageViewLayout)?.l2InvalidateAll()
+    }
+
+    /// Подпись ячейки для инкрементальной раскладки (MessageViewLayout.prepareFast).
+    func collectionView(_ collectionView: UICollectionView, layoutSignatureAt item: Int) -> MessageLayoutSignature? {
+        guard l2FeedFast, item < messages.count, let m = messages[item] as? StoredMessage, !Linia2StaleCall.mayChange(m) else { return nil }
+        let prev = item > 0 ? ObjectIdentifier(messages[item - 1] as AnyObject) : nil
+        let next = item + 1 < messages.count ? ObjectIdentifier(messages[item + 1] as AnyObject) : nil
+        return MessageLayoutSignature(
+            item: m, prev: prev, next: next,
+            unreadSep: linia2IsUnreadSep(at: IndexPath(item: item, section: 0)),
+            reactions: linia2ReactionSpacing(for: m.seqId),
+            forcedBelow: Linia2TimeGap.forcedBelow(topic: topicName, seq: m.seqId),
+            epoch: l2LayoutEpoch)
+    }
+
+    /// Перенастроить уже созданные ячейки (видимые и подготовленные заранее) без пересоздания и без пересчёта раскладки.
+    func l2ReconfigureExisting(_ items: [Int]) {
+        guard let cv = collectionView else { return }
+        let n = cv.numberOfItems(inSection: 0)
+        let paths = items.filter { $0 >= 0 && $0 < n && $0 < messages.count }.map { IndexPath(item: $0, section: 0) }
+        guard !paths.isEmpty else { return }
+        cv.reconfigureItems(at: paths)
+    }
+
+    /// Галочки «доставлено / прочитано»: видимым ячейкам — сразу, подготовленным заранее — через reconfigureItems.
+    func l2UpdateMarkers(fromSeqId loId: Int, toSeqId hiId: Int) {
+        guard let cv = collectionView, loId <= hiId else { return }
+        var hidden: [Int] = []
+        let visible = Set(cv.indexPathsForVisibleItems.map { $0.item })
+        if hiId - loId > messages.count {
+            for (i, m) in messages.enumerated() where m.seqId >= loId && m.seqId <= hiId {
+                if visible.contains(i) { continue }
+                hidden.append(i)
+            }
+        } else {
+            for seq in loId ... hiId {
+                guard let i = messageSeqIdIndex[seq], !visible.contains(i) else { continue }
+                hidden.append(i)
+            }
+        }
+        for case let cell as MessageCell in cv.visibleCells {
+            guard let ip = cv.indexPath(for: cell), ip.item < messages.count else { continue }
+            let m = messages[ip.item]
+            guard m.seqId >= loId && m.seqId <= hiId else { continue }
+            applyDeliveryMarker(cell: cell, message: m)
+        }
+        l2ReconfigureExisting(hidden)
+    }
+
+    /// «Закреплённое»: пересчитать только плашку (и сдвиг ячеек под ней), ячейки не пересоздавать.
+    func l2RefreshPinnedHeader() {
+        guard let cv = collectionView else { return }
+        cv.collectionViewLayout.invalidateLayout()
+        cv.layoutIfNeeded()
+        for case let h as PinnedMessagesView in cv.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
+            configurePinnedHeader(h)
+        }
+    }
+
+    /// Новая версия ленты (уже без реакций и исчезнувших): вставки/удаления — performBatchUpdates; соседние и
+    /// изменившиеся ячейки — reconfigureItems; позиция чтения сохраняется (вниз — только если были внизу
+    /// или это своё сообщение).
+    func l2DisplayFast(old oldData: [Message], new newData: [StoredMessage], scroll: Bool) {
+        guard let cv = collectionView else { return }
+        let sp = Linia2FeedFast.signposter.beginInterval("feed.apply")
+        defer { Linia2FeedFast.signposter.endInterval("feed.apply", sp) }
+
+        var seqIndex: [Int: Int] = [:]
+        seqIndex.reserveCapacity(newData.count)
+        var dbIndex: [Int64: Int] = [:]
+        dbIndex.reserveCapacity(newData.count)
+        for (i, m) in newData.enumerated() {
+            seqIndex[m.seqId] = i
+            dbIndex[m.msgId] = i
+        }
+
+        var styleChanged = false
+        if l2ContentStyle != traitCollection.userInterfaceStyle {
+            // Текст отформатирован в другой теме (сменили, пока экран был в фоне) — отформатировать заново.
+            styleChanged = l2ContentStyle != .unspecified
+            l2ContentStyle = traitCollection.userInterfaceStyle
+            if styleChanged {
+                newData.forEach { $0.cachedContent = nil }
+                l2InvalidateAllMeasurements()
+            }
+        }
+
+        if oldData.isEmpty || newData.isEmpty {
+            // Первое заполнение или очистка — как раньше.
+            self.messageSeqIdIndex = seqIndex
+            self.messageDbIdIndex = dbIndex
+            self.messages = newData
+            cv.reloadData()
+            cv.layoutIfNeeded()
+            if scroll, !linia2ApplyJump(), !linia2ScrollToUnreadSep() {
+                cv.scrollToBottom()
+            }
+            if linia2JumpSeq > 0 {
+                DispatchQueue.main.async { [weak self] in self?.linia2ApplyJump() }
+            }
+            return
+        }
+
+        let diff = Utils.diffMessageArray(sortedOld: oldData, sortedNew: newData)
+        let inserted = Set(diff.inserted)
+        // Соседи вставленных/удалённых и изменившиеся (новый объект = новая версия: текст, статус, удаление).
+        let oldObjects = Set(oldData.map { ObjectIdentifier($0 as AnyObject) })
+        var refresh = Set<Int>()
+        func touch(_ i: Int) {
+            refresh.insert(i)
+            if i > 0 { refresh.insert(i - 1) }
+            if i + 1 < newData.count { refresh.insert(i + 1) }
+        }
+        for i in diff.mutated where i < newData.count { touch(i) }
+        for (i, m) in newData.enumerated() where !inserted.contains(i) && !oldObjects.contains(ObjectIdentifier(m)) { touch(i) }
+        refresh.subtract(inserted)
+
+        // Где был пользователь: внизу ленты (следовать за новыми) или читал выше (держать сообщение на месте).
+        let atBottom = cv.contentOffset.y + cv.frame.height + 120 >= cv.contentSize.height
+        var anchor: (obj: ObjectIdentifier, seq: Int, dy: CGFloat)?
+        if let top = cv.indexPathsForVisibleItems.map({ $0.item }).filter({ $0 < oldData.count }).min(),
+           let a = cv.layoutAttributesForItem(at: IndexPath(item: top, section: 0)) {
+            anchor = (ObjectIdentifier(oldData[top] as AnyObject), oldData[top].seqId, a.frame.minY - cv.contentOffset.y)
+        }
+        let mineInserted = diff.inserted.contains { $0 < newData.count && isFromCurrentSender(message: newData[$0]) }
+        let follow = scroll && (atBottom || mineInserted)
+        let appendOnly = !diff.inserted.isEmpty && diff.removed.isEmpty &&
+            (diff.inserted.min() ?? 0) >= newData.count - diff.inserted.count
+
+        // Страховка: разница не сходится (дубли seq?) — перезагрузка вместо исключения UICollectionView.
+        let consistent = oldData.count - diff.removed.count + diff.inserted.count == newData.count &&
+            cv.numberOfItems(inSection: 0) == oldData.count
+        if styleChanged || !consistent {
+            self.messageSeqIdIndex = seqIndex
+            self.messageDbIdIndex = dbIndex
+            self.messages = newData
+            cv.reloadData()
+        } else if diff.inserted.isEmpty && diff.removed.isEmpty {
+            self.messageSeqIdIndex = seqIndex
+            self.messageDbIdIndex = dbIndex
+            self.messages = newData
+            if !refresh.isEmpty {
+                cv.collectionViewLayout.invalidateLayout()   // пересчитаются только изменившиеся ячейки
+            }
+        } else {
+            let update = {
+                cv.performBatchUpdates({
+                    self.messageSeqIdIndex = seqIndex
+                    self.messageDbIdIndex = dbIndex
+                    self.messages = newData
+                    if !diff.removed.isEmpty {
+                        cv.deleteItems(at: diff.removed.map { IndexPath(item: $0, section: 0) })
+                    }
+                    if !diff.inserted.isEmpty {
+                        cv.insertItems(at: diff.inserted.map { IndexPath(item: $0, section: 0) })
+                    }
+                }, completion: nil)
+            }
+            if follow && appendOnly {
+                update()   // новые снизу и мы внизу — обычная анимация вставки
+            } else {
+                UIView.performWithoutAnimation(update)
+            }
+        }
+        cv.layoutIfNeeded()
+        if !refresh.isEmpty && !styleChanged && consistent {
+            l2ReconfigureExisting(Array(refresh))
+        }
+
+        if scroll && (linia2ApplyJump() || linia2ScrollToUnreadSep()) {
+            // прокрутку решили переход к сообщению / «Новые сообщения»
+        } else if follow {
+            cv.scrollToBottom()
+        } else if let a = anchor {
+            // Держим верхнее видимое сообщение на том же месте экрана (подгрузка истории сверху, вставки выше).
+            let idx = newData.firstIndex { ObjectIdentifier($0) == a.obj } ?? seqIndex[a.seq]
+            if let i = idx, let attr = cv.layoutAttributesForItem(at: IndexPath(item: i, section: 0)) {
+                let minY = -cv.adjustedContentInset.top
+                let maxY = max(minY, cv.contentSize.height - cv.frame.height + cv.adjustedContentInset.bottom)
+                let y = min(max(attr.frame.minY - a.dy, minY), maxY)
+                if abs(y - cv.contentOffset.y) > 0.5 {
+                    cv.contentOffset.y = y
+                }
+            }
+        }
+        if linia2JumpSeq > 0 {
+            DispatchQueue.main.async { [weak self] in self?.linia2ApplyJump() }
+        }
+    }
+
+    /// Только для автотестов (l2.test.feed): флаг, число сообщений, дубли, порядок, seq (кроме неотправленных), раскладка.
+    func l2FeedDiag() -> String {
+        let seqs = messages.map { $0.seqId }.filter { $0 > 0 && $0 < 2_000_000_000 }
+        let dup = seqs.count - Set(seqs).count
+        var unsorted = 0
+        for i in 1 ..< max(1, seqs.count) where seqs[i] <= seqs[i - 1] { unsorted += 1 }
+        var p = ["ff=\(l2FeedFast ? 1 : 0)", "n=\(messages.count)", "dup=\(dup)", "unsorted=\(unsorted)"]
+        if let cv = collectionView {
+            p.append("items=\(cv.numberOfItems(inSection: 0))")
+            p.append("off=\(Int(cv.contentOffset.y)) h=\(Int(cv.contentSize.height))")
+            if let l = cv.collectionViewLayout as? MessageViewLayout {
+                let s = l.l2Stats
+                p.append("lfull=\(s.full) lpart=\(s.partial) meas=\(s.measured) reuse=\(s.reused)")
+            }
+        }
+        p.append("seqs=" + seqs.map(String.init).joined(separator: ","))
+        return p.joined(separator: " ")
     }
 }

@@ -188,6 +188,16 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
     // - getting nothing.
     private var pinHash = -1
 
+    // LINIA2 (1027, features.feedFast): слияние событий ленты и дочитывание только новых сообщений.
+    // l2Fast задаётся в setup (главный поток), остальное — только в messageInteractorQueue.
+    private var l2Fast = false
+    private var l2LoadScheduled = false
+    private var l2LoadScroll = false
+    private var l2LoadNeedsFull = false
+    private var l2LastLoadAt = Date.distantPast
+    /// seq неотправленных начинаются с 2 000 000 000 (TopicDb.kUnsentIdStart).
+    private static let kL2UnsentSeq = 2_000_000_000
+
     @discardableResult
     func setup(topicName: String?, sendReadReceipts: Bool) -> Bool {
         guard let topicName = topicName else { return false }
@@ -202,6 +212,7 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
         tinode.addListener(self.tinodeEventListener!)
         self.topic = tinode.getTopic(topicName: topicName) as? DefaultComTopic
         self.pagesToLoad = 1
+        self.l2Fast = Linia2FeedFast.enabled
         self.linia2LoadT0 = Date()
         self.linia2CacheLogged = false
         self.linia2EmptyReported = false
@@ -506,6 +517,101 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
 
     /// Load the most recent `kMessagesPerPage` messages from cache.
     func loadMessagesFromCache(scrollToMostRecentMessage: Bool = true) {
+        guard l2Fast else {
+            loadMessagesFromCacheLegacy(scrollToMostRecentMessage: scrollToMostRecentMessage)
+            return
+        }
+        l2ScheduleLoad(scroll: scrollToMostRecentMessage, incremental: false)
+    }
+
+    /// feedFast: события ленты сливаются — первое обрабатывается сразу, следующие в окне ~50 мс одним проходом.
+    /// incremental = «пришло новое чужое сообщение»: достаточно дочитать из базы хвост после последнего seq.
+    private func l2ScheduleLoad(scroll: Bool, incremental: Bool) {
+        messageInteractorQueue.async {
+            self.l2LoadScroll = self.l2LoadScroll || scroll
+            if !incremental { self.l2LoadNeedsFull = true }
+            guard !self.l2LoadScheduled else { return }
+            self.l2LoadScheduled = true
+            let window = Double(Linia2FeedFast.coalesceMs) / 1000
+            let wait = max(0, window - Date().timeIntervalSince(self.l2LastLoadAt))
+            if wait <= 0 {
+                self.messageInteractorQueue.async { self.l2RunLoad() }   // события, уже стоящие в очереди, войдут сюда же
+            } else {
+                self.messageInteractorQueue.asyncAfter(deadline: .now() + wait) { self.l2RunLoad() }
+            }
+        }
+    }
+
+    /// Неизменное сообщение (тот же id, seq, статус, время, заголовки, содержимое) — прежний объект:
+    /// сохраняются отформатированный текст (cachedContent) и кэш размеров ленты.
+    private static func l2Same(_ a: StoredMessage, _ b: StoredMessage) -> Bool {
+        return a.msgId == b.msgId && a.seq == b.seq && a.status == b.status && a.ts == b.ts &&
+            a.from == b.from && a.head == b.head && a.content == b.content
+    }
+
+    private func l2Reuse(_ fresh: [StoredMessage], _ known: [Int64: StoredMessage]) -> [StoredMessage] {
+        return fresh.map { m in
+            if let old = known[m.msgId], MessageInteractor.l2Same(old, m) { return old }
+            return m
+        }
+    }
+
+    /// feedFast (в messageInteractorQueue): прочитать из базы только нужное и слить с загруженным.
+    ///  — «хвост»: всё после последнего полученного с сервера seq (новые + неотправленные);
+    ///  — полная загрузка: хвост + то же окно истории, что уже загружено (не меньше pagesToLoad страниц),
+    ///    без «обрезания» сверху (раньше каждое новое сообщение выталкивало самое старое).
+    private func l2RunLoad() {
+        l2LoadScheduled = false
+        let scroll = l2LoadScroll
+        l2LoadScroll = false
+        let full = l2LoadNeedsFull
+        l2LoadNeedsFull = false
+        l2LastLoadAt = Date()
+        guard let t = self.topic, let store = BaseDb.sharedInstance.sqlStore else { return }
+        let sp = Linia2FeedFast.signposter.beginInterval("feed.load")
+        defer { Linia2FeedFast.signposter.endInterval("feed.load", sp) }
+
+        let perPage = MessageInteractor.kMessagesPerPage
+        let synced = self.messages.filter { $0.seqId > 0 && $0.seqId < MessageInteractor.kL2UnsentSeq }
+        var known: [Int64: StoredMessage] = [:]
+        known.reserveCapacity(self.messages.count)
+        for m in self.messages { known[m.msgId] = m }
+
+        var result: [StoredMessage]?
+        if let maxSynced = synced.last?.seqId {
+            let kTailLimit = 1000
+            if let tailRaw = store.getMessagePage(topic: t, from: maxSynced, limit: kTailLimit, forward: true),
+               tailRaw.count < kTailLimit {
+                let tail = l2Reuse(tailRaw.compactMap { $0 as? StoredMessage }, known)   // по возрастанию seq
+                if !full {
+                    result = synced + tail
+                } else {
+                    let want = max(self.pagesToLoad * perPage - tail.count, synced.count)
+                    if let headRaw = store.getMessagePage(topic: t, from: maxSynced + 1, limit: max(want, 1), forward: false) {
+                        result = l2Reuse(headRaw.compactMap { $0 as? StoredMessage }.reversed(), known) + tail
+                    }
+                }
+            }
+        }
+        if result == nil {
+            // Нечего дочитывать (лента пуста / только неотправленные / огромный хвост) — как раньше: последние страницы.
+            let numToLoad = max(self.pagesToLoad * perPage, synced.count)
+            if let page = store.getMessagePage(topic: t, from: Int.max, limit: numToLoad, forward: false) {
+                result = l2Reuse(page.compactMap { $0 as? StoredMessage }.reversed(), known)
+            }
+        }
+        if let r = result {
+            self.messages = r
+            if r.count > self.pagesToLoad * perPage {
+                self.pagesToLoad = (r.count + perPage - 1) / perPage
+            }
+            self.presenter?.presentMessages(messages: r, scroll)
+        }
+        self.l2AfterLoad(t)
+    }
+
+    /// Прежняя загрузка: перечитать всю страницу (feedFast = false).
+    private func loadMessagesFromCacheLegacy(scrollToMostRecentMessage: Bool) {
         guard let t = self.topic else { return }
         let numToLoad = self.pagesToLoad * MessageInteractor.kMessagesPerPage
         self.messageInteractorQueue.async {
@@ -514,6 +620,13 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
                 self.messages = messagePage.compactMap { $0 as? StoredMessage }.reversed()
                 self.presenter?.presentMessages(messages: self.messages, scrollToMostRecentMessage)
             }
+            self.l2AfterLoad(t)
+        }
+    }
+
+    /// После чтения из базы: «чёрный ящик» и запрос истории с сервера, если локально пусто (в messageInteractorQueue).
+    private func l2AfterLoad(_ t: DefaultComTopic) {
+        do {
             if !self.linia2CacheLogged {
                 // LINIA2_CHAT_LOAD: сначала — переписка из локальной базы.
                 self.linia2CacheLogged = true
@@ -565,6 +678,9 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
 
         if self.messages.count <= self.pagesToLoad * MessageInteractor.kMessagesPerPage {
             self.pagesToLoad += 1
+        } else if l2Fast {
+            // feedFast: окно могло вырасти дочитыванием новых — следующая страница сверх него.
+            self.pagesToLoad = self.messages.count / MessageInteractor.kMessagesPerPage + 2
         }
 
         self.messageInteractorQueue.async {
@@ -940,6 +1056,10 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
     }
 
     override func onData(data: MsgServerData?) {
+        if l2Fast {
+            l2OnData(data)
+            return
+        }
         guard let data = data, let topic = topic else {
             self.loadMessagesFromCache()
             return
@@ -950,6 +1070,21 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
             sendReadNotification(explicitSeq: seq, when: .now() + .seconds(1))
         }
     }
+    /// feedFast: новое чужое сообщение — дочитать хвост; остальное (своё, правка, удаление) — полная сверка окна.
+    private func l2OnData(_ data: MsgServerData?) {
+        guard let data = data, let topic = topic else {
+            l2ScheduleLoad(scroll: true, incremental: false)
+            return
+        }
+        let newData = data.getSeq >= (topic.seq ?? 0)
+        let fromOther = data.from.map { !Cache.tinode.isMe(uid: $0) } ?? false
+        let incremental = newData && fromOther && data.head?["replace"] == nil
+        l2ScheduleLoad(scroll: newData, incremental: incremental)
+        if let from = data.from, let seq = data.seq, !Cache.tinode.isMe(uid: from) {
+            sendReadNotification(explicitSeq: seq, when: .now() + .seconds(1))
+        }
+    }
+
     override func onPres(pres: MsgServerPres) {
         self.presenter?.applyTopicPermissions(withError: nil)
     }

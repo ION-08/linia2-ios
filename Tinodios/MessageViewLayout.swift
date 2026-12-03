@@ -6,10 +6,35 @@
 //
 
 import UIKit
+import os
 
 protocol MessageViewLayoutDelegate: AnyObject {
     func collectionView(_ collectionView: UICollectionView, fillAttributes: MessageViewLayoutAttributes)
+    /// LINIA2 (1027, features.feedFast): «подпись» элемента. Совпала с прежней — атрибуты берутся из кэша
+    /// без пересчёта (nil — пересчитывать всегда).
+    func collectionView(_ collectionView: UICollectionView, layoutSignatureAt item: Int) -> MessageLayoutSignature?
 }
+
+/// LINIA2 (1027, feedFast): от чего зависят атрибуты ячейки — само сообщение (объект: новая версия = новый объект),
+/// соседи (тот же отправитель / день), разделитель «Новые сообщения», место под реакции, «время своей строкой»,
+/// эпоха (тема, Dynamic Type, поворот — пересчёт всего).
+struct MessageLayoutSignature: Equatable {
+    let item: AnyObject
+    let prev: ObjectIdentifier?
+    let next: ObjectIdentifier?
+    let unreadSep: Bool
+    let reactions: CGFloat
+    let forcedBelow: Bool
+    let epoch: Int
+
+    static func == (a: MessageLayoutSignature, b: MessageLayoutSignature) -> Bool {
+        a.item === b.item && a.prev == b.prev && a.next == b.next && a.unreadSep == b.unreadSep &&
+            a.reactions == b.reactions && a.forcedBelow == b.forcedBelow && a.epoch == b.epoch
+    }
+}
+
+/// feedFast: инвалидация при прокрутке — только плашка «Закреплённое» (липкая), ячейки не трогаем.
+final class MessageViewHeaderOnlyInvalidation: UICollectionViewFlowLayoutInvalidationContext {}
 
 class MessageViewLayout: UICollectionViewFlowLayout {
 
@@ -21,6 +46,21 @@ class MessageViewLayout: UICollectionViewFlowLayout {
 
     fileprivate var attrCellCache: [MessageViewLayoutAttributes] = []
     fileprivate var attrHeader: MessageViewLayoutAttributes!
+
+    // LINIA2 (1027, feedFast): инкрементальная раскладка (см. prepareFast).
+    var l2Fast = false
+    fileprivate var l2Sigs: [MessageLayoutSignature?] = []
+    fileprivate var l2NeedsCheck = true
+    fileprivate var l2NeedsFull = false
+    fileprivate var l2Width: CGFloat = -1
+    /// Счётчики для автотестов и разбора: проходов prepare (полных/частичных), посчитанных и взятых из кэша ячеек.
+    private(set) var l2Stats = (full: 0, partial: 0, measured: 0, reused: 0)
+
+    /// Пересчитать все ячейки при следующей раскладке (тема, Dynamic Type, поворот).
+    func l2InvalidateAll() {
+        l2NeedsFull = true
+        invalidateLayout()
+    }
 
     fileprivate var contentWidth: CGFloat {
         guard let collectionView = collectionView else {
@@ -42,6 +82,10 @@ class MessageViewLayout: UICollectionViewFlowLayout {
 
     override func prepare() {
         guard let collectionView = collectionView else {
+            return
+        }
+        if l2Fast {
+            prepareFast(collectionView)
             return
         }
 
@@ -71,6 +115,68 @@ class MessageViewLayout: UICollectionViewFlowLayout {
         }
     }
 
+    /// feedFast: считаются только новые и изменившиеся ячейки (подпись не совпала); остальные берутся из кэша,
+    /// меняется лишь вертикальное смещение. Полный пересчёт — при смене ширины или l2InvalidateAll().
+    private func prepareFast(_ collectionView: UICollectionView) {
+        let itemCount = collectionView.numberOfItems(inSection: 0)
+        let width = collectionView.bounds.width
+        if !l2NeedsCheck && !l2NeedsFull && attrCellCache.count == itemCount && width == l2Width && attrHeader != nil {
+            return
+        }
+        let full = l2NeedsFull || width != l2Width || attrCellCache.count != l2Sigs.count
+        l2NeedsCheck = false
+        l2NeedsFull = false
+        l2Width = width
+        let sp = Linia2FeedFast.signposter.beginInterval("layout.prepare")
+
+        var reuse: [ObjectIdentifier: (MessageLayoutSignature, MessageViewLayoutAttributes)] = [:]
+        if !full {
+            reuse.reserveCapacity(attrCellCache.count)
+            for (i, a) in attrCellCache.enumerated() {
+                if let s = l2Sigs[i] { reuse[ObjectIdentifier(s.item)] = (s, a) }
+            }
+        }
+
+        let leftMargin = collectionView.layoutMargins.left
+        let header = MessageViewLayoutAttributes(forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, with: IndexPath(item: 0, section: 0))
+        delegate.collectionView(collectionView, fillAttributes: header)
+        self.attrHeader = header
+
+        var cache: [MessageViewLayoutAttributes] = []
+        cache.reserveCapacity(itemCount)
+        var sigs: [MessageLayoutSignature?] = []
+        sigs.reserveCapacity(itemCount)
+        var measured = 0
+        var yOffset: CGFloat = header.frame.maxY
+        for item in 0 ..< itemCount {
+            let indexPath = IndexPath(item: item, section: 0)
+            let sig = delegate.collectionView(collectionView, layoutSignatureAt: item)
+            let cellAttr: MessageViewLayoutAttributes
+            if let s = sig, let cached = reuse[ObjectIdentifier(s.item)], cached.0 == s {
+                cellAttr = cached.1.copy() as! MessageViewLayoutAttributes
+                cellAttr.indexPath = indexPath
+                cellAttr.frame.origin = .zero
+            } else {
+                cellAttr = MessageViewLayoutAttributes(forCellWith: indexPath)
+                delegate.collectionView(collectionView, fillAttributes: cellAttr)
+                measured += 1
+            }
+            // Adjust frame origin: add margin and shift down.
+            cellAttr.frame.origin.y += yOffset
+            cellAttr.frame.origin.x += leftMargin
+            cache.append(cellAttr)
+            sigs.append(sig)
+            yOffset = cellAttr.frame.maxY + cellAttr.cellSpacing
+            contentHeight = cellAttr.frame.maxY
+        }
+        attrCellCache = cache
+        l2Sigs = sigs
+        if full { l2Stats.full += 1 } else { l2Stats.partial += 1 }
+        l2Stats.measured += measured
+        l2Stats.reused += itemCount - measured
+        Linia2FeedFast.signposter.endInterval("layout.prepare", sp, "n=\(itemCount) measured=\(measured) full=\(full ? 1 : 0)")
+    }
+
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
         var visibleAttributes = [UICollectionViewLayoutAttributes]()
         if attrCellCache.isEmpty {
@@ -78,6 +184,23 @@ class MessageViewLayout: UICollectionViewFlowLayout {
         }
 
         visibleAttributes.append(adjustHeaderAttributesIfNeeded(attrHeader))
+
+        if l2Fast {
+            // Кэш отсортирован по y: двоичный поиск первой ячейки, нижний край которой ниже rect.minY.
+            var lo = 0, hi = attrCellCache.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if attrCellCache[mid].frame.maxY < rect.minY { lo = mid + 1 } else { hi = mid }
+            }
+            var i = lo
+            while i < attrCellCache.count {
+                let attr = attrCellCache[i]
+                if attr.frame.minY > rect.maxY { break }
+                if attr.frame.intersects(rect) { visibleAttributes.append(attr) }
+                i += 1
+            }
+            return visibleAttributes
+        }
 
         // Loop through the cache and look for items in the rect
         for attr in attrCellCache {
@@ -103,13 +226,37 @@ class MessageViewLayout: UICollectionViewFlowLayout {
     }
 
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
-        return true
+        guard l2Fast, let cv = collectionView else { return true }
+        // feedFast: ячейки зависят только от ширины; при прокрутке — лишь липкая плашка «Закреплённое».
+        if newBounds.width != cv.bounds.width { return true }
+        return (attrHeader?.frame.height ?? 0) > 0
+    }
+
+    override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
+        guard l2Fast, let cv = collectionView, newBounds.width == cv.bounds.width else {
+            return super.invalidationContext(forBoundsChange: newBounds)
+        }
+        let ctx = MessageViewHeaderOnlyInvalidation()
+        ctx.invalidateSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader, at: [IndexPath(item: 0, section: 0)])
+        return ctx
+    }
+
+    override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
+        super.invalidateLayout(with: context)
+        if l2Fast && !(context is MessageViewHeaderOnlyInvalidation) {
+            l2NeedsCheck = true
+        }
     }
 
     override func invalidateLayout() {
         super.invalidateLayout()
 
-        attrCellCache.removeAll(keepingCapacity: true)
+        if l2Fast {
+            // feedFast: не сбрасывать кэш — prepare сверит подписи и пересчитает только изменившиеся ячейки.
+            l2NeedsCheck = true
+        } else {
+            attrCellCache.removeAll(keepingCapacity: true)
+        }
     }
 
     // MARK: helper methods
@@ -181,5 +328,48 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
             other.newDateFrame == newDateFrame &&
             other.cellSpacing == cellSpacing &&
             other.progressViewFrame == progressViewFrame
+    }
+}
+
+// MARK: - LINIA2 (1027): features.feedFast
+//  Линия 2.0 (сборка 1027): плавная лента сообщений — features.feedFast (по умолчанию включено,
+//  выключается с сервера: app-config.json → features.feedFast = false; в автотестах -l2-feature-off=feedFast).
+//
+//  Что делает флаг (при false — прежнее поведение 1:1):
+//   1) кэш размеров пузыря по объекту сообщения + ширине, Dynamic Type, статусу (MessageViewController.l2ContainerSize);
+//   2) MessageInteractor: события ленты сливаются (~50 мс, ~20 Гц), новые входящие дочитываются из базы без перечитывания
+//      всей страницы, неизменные сообщения сохраняют объект и отформатированный текст (cachedContent);
+//   3) вставка — performBatchUpdates без reloadSections, позиция чтения сохраняется; галочки, реакции,
+//      подписки и «Закреплённое» — точечно (видимые ячейки / reconfigureItems), без reloadItems;
+//   4) MessageViewLayout: пересчёт только новых и изменившихся ячеек, при прокрутке — только плашка «Закреплённое».
+//  Замеры — os_signpost (подсистема приложения, категория «feed»): layout.prepare, feed.apply, feed.load.
+
+enum Linia2FeedFast {
+    /// Флаг читается при открытии чата (в течение жизни экрана не меняется).
+    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: true) }
+
+    static let signposter = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "linia2", category: "feed")
+
+    /// Только под -l2-uitest: состояние ленты открытого чата (MessageViewController.l2FeedDiag).
+    static var probe: (() -> String)?
+
+    /// Окно связи пачки событий ленты (мс): первое событие — сразу, следующие в пределах окна — одним проходом.
+    static let coalesceMs = 50
+}
+
+/// «l2.test.feed» — состояние ленты для автотеста пачки сообщений (только под -l2-uitest).
+final class Linia2TestFeedView: UIView {
+    override var accessibilityValue: String? {
+        get { Linia2FeedFast.probe?() ?? "none" }
+        set {}
+    }
+
+    static func make(_ frame: CGRect) -> UIView {
+        let v = Linia2TestFeedView(frame: frame)
+        v.isAccessibilityElement = true
+        v.accessibilityIdentifier = "l2.test.feed"
+        v.accessibilityLabel = "test-feed"
+        v.backgroundColor = .clear
+        return v
     }
 }
