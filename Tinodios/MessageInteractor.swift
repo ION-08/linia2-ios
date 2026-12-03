@@ -695,6 +695,11 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
                         return nil
                     }).thenFinally { [weak self] in
                         self?.presenter?.endRefresh()
+                        // feedFast: догруженная с сервера история — одной сверкой окна (не зависим от порядка {data}).
+                        if self?.l2Fast ?? false {
+                            Linia2FeedFast.note("prev:server-done")
+                            self?.loadMessagesFromCache(scrollToMostRecentMessage: false)
+                        }
                     }
                 return
             }
