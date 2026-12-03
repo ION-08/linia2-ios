@@ -144,6 +144,14 @@ final class L2PeerClient {
                 seqs[i] = (c["params"] as? [String: Any])?["seq"] as? Int
             }
         }
+        // Часть ctrl может «потеряться» в клиенте (ответ съел незавершённый receive прошлого запроса), хотя сообщения
+        // на сервере есть. Собеседник в чате один, seq идут подряд: восстановить по известным, если они согласуются.
+        if let i = seqs.firstIndex(where: { $0 != nil }), let s0 = seqs[i] {
+            let base = s0 - i
+            if seqs.enumerated().allSatisfy({ $0.element == nil || $0.element == base + $0.offset }) {
+                return Array(base ..< base + texts.count)
+            }
+        }
         return seqs.compactMap { $0 }
     }
 
