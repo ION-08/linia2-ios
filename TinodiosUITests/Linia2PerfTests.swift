@@ -148,7 +148,7 @@ final class TinodiosUITestsPerf: Linia2CallTestBase {
 
     // MARK: - Длинный чат (300 сообщений с картинками)
 
-    private func openPerfChat() -> Double {
+    private func openPerfChat(timeout: TimeInterval = 30) -> Double {
         let cell = app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", perfName)).firstMatch
         if !cell.waitForExistence(timeout: 5) || !cell.isHittable {
             app.tables.firstMatch.swipeDown(velocity: .fast)
@@ -159,7 +159,7 @@ final class TinodiosUITestsPerf: Linia2CallTestBase {
         let t0 = Date()
         target.tap()
         let last = labelContains(lastText)
-        _ = last.waitForExistence(timeout: 30)
+        _ = last.waitForExistence(timeout: timeout)
         let ms = Date().timeIntervalSince(t0) * 1000
         XCTAssertTrue(last.exists, "последнее сообщение чата «\(perfName)» не появилось")
         return ms
@@ -168,7 +168,8 @@ final class TinodiosUITestsPerf: Linia2CallTestBase {
     func test3_LongChatOpenAndScroll() {
         login()
         // Первое открытие (история с сервера), затем 4 — из кэша.
-        let first = openPerfChat()
+        // Первое открытие — 300 сообщений ещё не в базе устройства (прогон 47028873174: 30 с не хватило один раз).
+        let first = openPerfChat(timeout: 90)
         out("chat_open_first_wall_ms", first)
         sleep(2)
         var walls: [Double] = [], inApp: [Double] = []
