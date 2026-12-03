@@ -767,7 +767,7 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         expectation(for: talking, evaluatedWith: state)
         waitForExpectations(timeout: 90)
         // Видео собеседника пошло, окно PiP подготовлено.
-        let s0 = waitPip("до сворачивания", timeout: 30) { ($0["rvf"] ?? 0) > 10 && ($0["n"] ?? 0) == 1 }
+        let s0 = waitPip("до сворачивания", timeout: 30) { ($0["rvf"] ?? 0) > 10 && (($0["n"] ?? 0) == 1 || $0["ok"] == 0) }
         XCTAssertEqual(s0["v2"], 1, "PiP v2 не включён (features.callPipVideo)")
         // Симулятор GitHub: AVPictureInPictureController.isPictureInPictureSupported() == false (прогон 47126493964) —
         // тогда проверяется только «свернуть → вернуться: звонок идёт, видео собеседника идёт, без вылета».
