@@ -826,3 +826,354 @@ enum Linia2CallFlags {
     /// Начало звонка на LP по памяти маршрута — параллельно проверить WebSocket (после звонка — вернуться на него).
     static var wsProbe: Bool { f("callWsProbe", true) }
 }
+
+// MARK: - Картинка-в-картинке v2 (features.callPipVideo, 1027)
+//
+// Баг 1026 (скриншот владельца 03.12): при сворачивании видеозвонка окно PiP чёрное. Возможные причины в v1:
+//  • рендерер PiP подключался к видеотреку собеседника один раз — если трека ещё не было (поток пришёл без видео)
+//    или трек сменился (перенастройка/переподключение), в окно не приходил ни один кадр;
+//  • слой AVSampleBufferDisplayLayer после ухода в фон бывает в состоянии failed / requiresFlushToResumeDecoding —
+//    кадры уходили в никуда; при старте PiP в слое не было ни одного кадра (обновлялся раз в 15 кадров).
+// v2: рендерер сам переподключается к актуальному треку (WebRTCClient.linia2AttachExtraRemote), держит последний
+// кадр и сразу кладёт его в слой при старте PiP и возврате, сбрасывает слой при сбое, размер окна — по сторонам
+// видео, поворот кадра учтён, маленькое своё видео в углу, счётчики кадров — в диагностику звонка (call_diag).
+
+enum Linia2PiPVideo {
+    /// Флаг удалённого конфига: false — PiP и камера в фоне как в 1026.
+    static var enabled: Bool { Linia2Config.shared.feature("callPipVideo", default: false) }
+}
+
+/// RTCVideoRenderer → AVSampleBufferDisplayLayer. Кадры приходят на потоке WebRTC, в слой — на главном.
+final class Linia2PiPFrameRenderer: NSObject, RTCVideoRenderer {
+    let view = Linia2PiPVideoView()
+    /// Окно PiP открыто — кадр каждый; иначе — каждый 10-й (чтобы в слое была свежая картинка для старта PiP).
+    var isActive: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return active }
+        set { lock.lock(); active = newValue; lock.unlock() }
+    }
+    /// Размер кадра с учётом поворота (главный поток) — для preferredContentSize окна PiP.
+    var onSize: ((CGSize) -> Void)?
+
+    private let lock = NSLock()
+    private var active = false
+    private var total = 0, enqueued = 0, enqueuedActive = 0, failures = 0
+    private var lastPB: CVPixelBuffer?
+    private var lastRotation: RTCVideoRotation = ._0
+    private var lastSize = CGSize.zero
+    private var pool: CVPixelBufferPool?
+    private var poolSize = (0, 0)
+
+    /// (всего кадров, положено в слой, положено при открытом PiP, сбоев слоя)
+    var counters: (total: Int, enqueued: Int, active: Int, failures: Int) {
+        lock.lock(); defer { lock.unlock() }
+        return (total, enqueued, enqueuedActive, failures)
+    }
+
+    func setSize(_ size: CGSize) {}
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame = frame else { return }
+        lock.lock()
+        total += 1
+        let n = total, act = active, hasFrame = lastPB != nil
+        lock.unlock()
+        if !act && hasFrame && n % 10 != 0 { return }
+        let pb: CVPixelBuffer?
+        if let b = frame.buffer as? RTCCVPixelBuffer, b.cropX == 0, b.cropY == 0,
+           Int(b.width) == CVPixelBufferGetWidth(b.pixelBuffer), Int(b.height) == CVPixelBufferGetHeight(b.pixelBuffer) {
+            pb = b.pixelBuffer
+        } else {
+            pb = nv12(from: frame.buffer.toI420())
+        }
+        guard let pixel = pb else { return }
+        lock.lock()
+        lastPB = pixel
+        lastRotation = frame.rotation
+        lock.unlock()
+        let rot = frame.rotation
+        DispatchQueue.main.async { self.show(pixel, rotation: rot, counted: true) }
+    }
+
+    /// Положить в слой последний кадр ещё раз (старт PiP, возврат из фона, сбой слоя).
+    func refresh() {
+        lock.lock()
+        let pb = lastPB, rot = lastRotation
+        lock.unlock()
+        let run = {
+            self.view.displayLayer.flush()
+            if let pb = pb { self.show(pb, rotation: rot, counted: false) }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+    }
+
+    func reset() {
+        lock.lock(); lastPB = nil; lock.unlock()
+        DispatchQueue.main.async { self.view.displayLayer.flushAndRemoveImage() }
+    }
+
+    private func show(_ pb: CVPixelBuffer, rotation: RTCVideoRotation, counted: Bool) {
+        let layer = view.displayLayer
+        var failed = false
+        if layer.status == .failed { failed = true; layer.flush() }
+        if layer.requiresFlushToResumeDecoding { failed = true; layer.flush() }
+        guard let sample = Self.sampleBuffer(pb) else { return }
+        layer.enqueue(sample)
+        view.rotation = rotation
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        let size = (rotation == ._90 || rotation == ._270) ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        if size != lastSize, size.width > 0, size.height > 0 {
+            lastSize = size
+            view.contentSize = CGSize(width: w, height: h)
+            onSize?(size)
+        }
+        lock.lock()
+        if failed { failures += 1 }
+        if counted { enqueued += 1; if active { enqueuedActive += 1 } }
+        lock.unlock()
+    }
+
+    private static func sampleBuffer(_ pb: CVPixelBuffer) -> CMSampleBuffer? {
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &format) == noErr,
+              let fmt = format else { return nil }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescription: fmt,
+                                                       sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let s = sample else { return nil }
+        if let atts = CMSampleBufferGetSampleAttachmentsArray(s, createIfNecessary: true), CFArrayGetCount(atts) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(atts, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        return s
+    }
+
+    /// I420 (VP8/VP9, обрезанные кадры) → NV12 CVPixelBuffer (IOSurface, из пула).
+    private func nv12(from i420: RTCI420BufferProtocol) -> CVPixelBuffer? {
+        let w = Int(i420.width), h = Int(i420.height)
+        guard w > 0, h > 0 else { return nil }
+        if pool == nil || poolSize != (w, h) {
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            ]
+            var p: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &p)
+            pool = p
+            poolSize = (w, h)
+        }
+        var out: CVPixelBuffer?
+        guard let pool = pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &out) == kCVReturnSuccess,
+              let pb = out else { return nil }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0), let uvBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else { return nil }
+        let yDst = yBase.assumingMemoryBound(to: UInt8.self)
+        let yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+        let srcY = i420.dataY, srcU = i420.dataU, srcV = i420.dataV
+        let sY = Int(i420.strideY), sU = Int(i420.strideU), sV = Int(i420.strideV)
+        for row in 0..<h { memcpy(yDst + row * yStride, srcY + row * sY, w) }
+        let uvDst = uvBase.assumingMemoryBound(to: UInt8.self)
+        let uvStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+        let cw = (w + 1) / 2, ch = (h + 1) / 2
+        for row in 0..<ch {
+            let d = uvDst + row * uvStride, u = srcU + row * sU, v = srcV + row * sV
+            for col in 0..<cw {
+                d[2 * col] = u[col]
+                d[2 * col + 1] = v[col]
+            }
+        }
+        return pb
+    }
+}
+
+/// Вид со слоем AVSampleBufferDisplayLayer внутри; поворот кадра (RTCVideoRotation) — поворотом внутреннего вида.
+final class Linia2PiPVideoView: UIView {
+    let inner = Linia2SampleBufferView()
+    var displayLayer: AVSampleBufferDisplayLayer { inner.displayLayer }
+    var rotation: RTCVideoRotation = ._0 { didSet { if rotation != oldValue { setNeedsLayout() } } }
+    var contentSize = CGSize.zero
+    var fill = true { didSet { inner.displayLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect } }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        clipsToBounds = true
+        inner.displayLayer.videoGravity = .resizeAspectFill
+        inner.backgroundColor = .black
+        addSubview(inner)
+    }
+
+    required init?(coder: NSCoder) { return nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        let quarter = rotation == ._90 || rotation == ._270
+        inner.transform = .identity
+        inner.bounds = CGRect(x: 0, y: 0, width: quarter ? b.height : b.width, height: quarter ? b.width : b.height)
+        inner.center = CGPoint(x: b.midX, y: b.midY)
+        let angle: CGFloat
+        switch rotation {
+        case ._90: angle = .pi / 2
+        case ._180: angle = .pi
+        case ._270: angle = -.pi / 2
+        default: angle = 0
+        }
+        inner.transform = CGAffineTransform(rotationAngle: angle)
+    }
+}
+
+@available(iOS 15.0, *)
+final class Linia2CallPiPVideo: NSObject, AVPictureInPictureControllerDelegate {
+    let remote = Linia2PiPFrameRenderer()
+    let local = Linia2PiPFrameRenderer()
+    private var controller: AVPictureInPictureController?
+    private let contentVC = AVPictureInPictureVideoCallViewController()
+    private let placeholder = UILabel()
+    private var observers: [NSObjectProtocol] = []
+    private(set) var isActive = false
+    private(set) var starts = 0
+    private var startedAt: Date?
+    private var framesAtStart = 0
+    /// События для диагностики звонка: ["type": "pip", "state": …].
+    var onEvent: (([String: Any]) -> Void)?
+    /// Окно PiP открылось / закрылось (главный поток).
+    var onActiveChanged: ((Bool) -> Void)?
+
+    init(sourceView: UIView, peerName: String?) {
+        super.init()
+        contentVC.preferredContentSize = CGSize(width: 720, height: 1280)
+        let root = contentVC.view!
+        root.backgroundColor = .black
+        let rv = remote.view
+        rv.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(rv)
+        placeholder.text = peerName
+        placeholder.textColor = .white
+        placeholder.font = .systemFont(ofSize: 17, weight: .semibold)
+        placeholder.textAlignment = .center
+        placeholder.numberOfLines = 2
+        placeholder.adjustsFontSizeToFitWidth = true
+        placeholder.minimumScaleFactor = 0.6
+        placeholder.isHidden = true
+        placeholder.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(placeholder)
+        let lv = local.view
+        lv.fill = true
+        lv.layer.cornerRadius = 6
+        lv.layer.borderWidth = 1
+        lv.layer.borderColor = UIColor.white.withAlphaComponent(0.5).cgColor
+        lv.isHidden = true
+        lv.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(lv)
+        NSLayoutConstraint.activate([
+            rv.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            rv.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            rv.topAnchor.constraint(equalTo: root.topAnchor),
+            rv.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            placeholder.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            placeholder.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            placeholder.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 8),
+            placeholder.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -8),
+            lv.widthAnchor.constraint(equalTo: root.widthAnchor, multiplier: 0.28),
+            lv.heightAnchor.constraint(equalTo: lv.widthAnchor, multiplier: 4.0 / 3.0),
+            lv.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
+            lv.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
+        ])
+        remote.onSize = { [weak self] size in self?.updateContentSize(size) }
+        let source = AVPictureInPictureController.ContentSource(activeVideoCallSourceView: sourceView, contentViewController: contentVC)
+        let c = AVPictureInPictureController(contentSource: source)
+        c.canStartPictureInPictureAutomaticallyFromInline = true
+        c.delegate = self
+        controller = c
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.remote.refresh()
+        })
+        observers.append(nc.addObserver(forName: .AVSampleBufferDisplayLayerFailedToDecode, object: remote.view.displayLayer, queue: .main) { [weak self] n in
+            let err = (n.userInfo?[AVSampleBufferDisplayLayerFailedToDecodeNotificationErrorKey] as? NSError).map { "\($0.domain) \($0.code)" } ?? "?"
+            self?.onEvent?(["type": "pip", "state": "decode-fail", "err": err])
+            self?.remote.refresh()
+        })
+    }
+
+    deinit { observers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    /// Видео собеседника включено/выключено (выключено — имя на чёрном фоне вместо замёрзшего кадра).
+    func setRemoteLive(_ live: Bool) {
+        placeholder.isHidden = live
+        remote.view.isHidden = !live
+    }
+
+    /// Своё видео в углу окна PiP — пока камера включена.
+    func setLocalVisible(_ on: Bool) {
+        guard local.view.isHidden == on else { return }
+        local.view.isHidden = !on
+        if !on { local.reset() }
+    }
+
+    private func updateContentSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        // Окно PiP — по сторонам видео собеседника (в разумных пределах: от 9:16 до 16:9).
+        let ratio = min(max(size.width / size.height, 9.0 / 16.0), 16.0 / 9.0)
+        let s = ratio >= 1 ? CGSize(width: 1280, height: (1280 / ratio).rounded()) : CGSize(width: (1280 * ratio).rounded(), height: 1280)
+        if contentVC.preferredContentSize != s { contentVC.preferredContentSize = s }
+    }
+
+    /// Завершение звонка / переход на другой движок: закрыть окно и не дать PiP запуститься снова.
+    func stop() {
+        if let c = controller {
+            c.delegate = nil
+            if c.isPictureInPictureActive { c.stopPictureInPicture() }
+            c.contentSource = nil
+        }
+        controller = nil
+        remote.isActive = false
+        local.isActive = false
+        if isActive { isActive = false; onActiveChanged?(false) }
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(_ c: AVPictureInPictureController) {
+        remote.isActive = true
+        local.isActive = true
+        remote.refresh()
+        local.refresh()
+        starts += 1
+        startedAt = Date()
+        framesAtStart = remote.counters.active
+        isActive = true
+        onActiveChanged?(true)
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ c: AVPictureInPictureController) {
+        onEvent?(["type": "pip", "state": "start", "n": starts, "frames": remote.counters.total,
+                  "app": UIApplication.shared.applicationState == .active ? "active" : "bg"])
+    }
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        remote.isActive = false
+        local.isActive = false
+        isActive = false
+        onActiveChanged?(false)
+        let e = error as NSError
+        onEvent?(["type": "pip", "state": "fail", "err": "\(e.domain) \(e.code)"])
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ c: AVPictureInPictureController) {
+        remote.isActive = false
+        local.isActive = false
+        isActive = false
+        onActiveChanged?(false)
+        let cnt = remote.counters
+        onEvent?(["type": "pip", "state": "stop", "pipFrames": cnt.active - framesAtStart, "layerFails": cnt.failures,
+                  "s": Int(Date().timeIntervalSince(startedAt ?? Date()))])
+        remote.refresh()
+    }
+
+    func pictureInPictureController(_ c: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        Linia2CallCenter.shared.showActiveCall()
+        completionHandler(true)
+    }
+}

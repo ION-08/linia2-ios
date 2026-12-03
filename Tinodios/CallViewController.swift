@@ -33,6 +33,48 @@ class CameraManager: NSObject {
     /// LINIA2 (диагностика «cam-ready»): первый кадр камеры — один раз, на главном потоке.
     var onFirstFrame: (() -> Void)?
     private var firstFrameSeen = false
+    /// LINIA2 (1027, features.callPipVideo): камера продолжает снимать в фоне, пока открыта картинка-в-картинке
+    /// (iOS 16+: isMultitaskingCameraAccessEnabled; без entitlement — только iOS 18+ с фоновым режимом voip).
+    var multitaskingWanted = false
+    private(set) var multitaskingEnabled = false
+    /// Время последнего кадра камеры (CACurrentMediaTime) — сторож «камера на паузе» в фоне.
+    private let frameLock = NSLock()
+    private var lastFrameTime: CFTimeInterval = 0
+    var lastFrameAge: CFTimeInterval {
+        frameLock.lock(); defer { frameLock.unlock() }
+        return lastFrameTime == 0 ? .infinity : CACurrentMediaTime() - lastFrameTime
+    }
+    /// Камера прервана системой / прерывание закончилось (главный поток; причина — для диагностики).
+    var onInterruption: ((Bool, String) -> Void)?
+    private var interruptionObservers: [NSObjectProtocol] = []
+
+    deinit { interruptionObservers.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    private func linia2SetupMultitasking() {
+        guard multitaskingWanted else { return }
+        if #available(iOS 16.0, *), captureSession.isMultitaskingCameraAccessSupported {
+            captureSession.isMultitaskingCameraAccessEnabled = true
+            multitaskingEnabled = captureSession.isMultitaskingCameraAccessEnabled
+        }
+        let nc = NotificationCenter.default
+        interruptionObservers.append(nc.addObserver(forName: .AVCaptureSessionWasInterrupted, object: captureSession, queue: .main) { [weak self] n in
+            var why = "?"
+            if let v = n.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int, let r = AVCaptureSession.InterruptionReason(rawValue: v) {
+                switch r {
+                case .videoDeviceNotAvailableInBackground: why = "background"
+                case .audioDeviceInUseByAnotherClient: why = "audio-busy"
+                case .videoDeviceInUseByAnotherClient: why = "video-busy"
+                case .videoDeviceNotAvailableWithMultipleForegroundApps: why = "multi-apps"
+                case .videoDeviceNotAvailableDueToSystemPressure: why = "pressure"
+                @unknown default: why = "r\(v)"
+                }
+            }
+            self?.onInterruption?(true, why)
+        })
+        interruptionObservers.append(nc.addObserver(forName: .AVCaptureSessionInterruptionEnded, object: captureSession, queue: .main) { [weak self] _ in
+            self?.onInterruption?(false, "")
+        })
+    }
 
     func setupCamera() {
         if web != nil { return }
@@ -42,6 +84,7 @@ class CameraManager: NSObject {
         // WebRTC (RTCAudioSession), не камера; так же делает RTCCameraVideoCapturer (usesApplicationAudioSession = NO).
         captureSession.usesApplicationAudioSession = false
         captureSession.automaticallyConfiguresApplicationAudioSession = false
+        linia2SetupMultitasking()
         guard let videoCaptureDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
             let videoInput = try? AVCaptureDeviceInput(device: videoCaptureDevice) else { return }
 
@@ -159,6 +202,9 @@ class CameraManager: NSObject {
 extension CameraManager: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if connection == videoDataOutput.connection(with: .video) {
+            if multitaskingWanted {
+                frameLock.lock(); lastFrameTime = CACurrentMediaTime(); frameLock.unlock()
+            }
             delegate?.captureVideoOutput(sampleBuffer: sampleBuffer)
             if !firstFrameSeen {
                 firstFrameSeen = true
@@ -596,6 +642,23 @@ class WebRTCClient: NSObject {
     /// Дополнительный получатель удалённого видео (картинка-в-картинке).
     func addRemoteRenderer(_ renderer: RTCVideoRenderer) { remoteVideoTrack?.add(renderer) }
     func removeRemoteRenderer(_ renderer: RTCVideoRenderer) { remoteVideoTrack?.remove(renderer) }
+
+    /// LINIA2 (1027, features.callPipVideo): получатели удалённого видео, которые переезжают на новый трек
+    /// собеседника (перенастройка, переподключение) и подключаются, когда трек появится позже (поток без видео).
+    private var linia2ExtraRemote: [RTCVideoRenderer] = []
+    func linia2AttachExtraRemote(_ r: RTCVideoRenderer) {
+        guard !linia2ExtraRemote.contains(where: { $0 === r }) else { return }
+        linia2ExtraRemote.append(r)
+        remoteVideoTrack?.add(r)
+    }
+    func linia2DetachExtraRemote(_ r: RTCVideoRenderer) {
+        linia2ExtraRemote.removeAll { $0 === r }
+        remoteVideoTrack?.remove(r)
+    }
+    /// Есть ли сейчас трек собеседника (для диагностики PiP).
+    var linia2HasRemoteTrack: Bool { remoteVideoTrack != nil }
+    func linia2AttachLocal(_ r: RTCVideoRenderer) { localVideoTrack?.add(r) }
+    func linia2DetachLocal(_ r: RTCVideoRenderer) { localVideoTrack?.remove(r) }
 
     func toggleVideo() -> Bool {
         guard let track = self.localVideoTrack else { return false }
@@ -1300,8 +1363,10 @@ extension WebRTCClient {
     func setupRemoteRenderer(_ renderer: RTCVideoRenderer, withTrack track: RTCVideoTrack?) {
         // LINIA2: в Unified Plan трек может прийти и через didAdd stream, и через didAdd rtpReceiver — один раз.
         guard let track = track, track !== self.remoteVideoTrack else { return }
+        if let old = self.remoteVideoTrack { linia2ExtraRemote.forEach { old.remove($0) } }
         self.remoteVideoTrack = track
         track.add(renderer)
+        linia2ExtraRemote.forEach { track.add($0) }
         // LINIA2 (1018): первый кадр видео собеседника — в диагностику и экрану звонка (статус «Соединение…» → таймер).
         if let old = firstFrameProbe { old.cancel() }
         let probe = Linia2FirstFrameProbe { [weak self, weak track] in
@@ -1711,6 +1776,14 @@ class CallViewController: UIViewController {
     private var captions: [UIButton: UILabel] = [:]
     private var routePicker: UIView?
     private var pip: AnyObject?
+    /// LINIA2 (1027): картинка-в-картинке v2 + камера в фоне (features.callPipVideo; false — как в 1026).
+    private var l2PipV2 = false
+    /// Собеседнику отправлено «video:muted» из-за фона (камера на паузе) — снять при возобновлении кадров/возврате.
+    private var l2BgCamPaused = false
+    private var l2BgCamTimer: Timer?
+    /// Тестовый крючок PiP (только -l2-uitest): l2.call.pip, значение «pipok=… pips=… pipf=…».
+    private var l2PipProbe: UIView?
+    private var l2PipStartsTotal = 0
     /// LINIA2: диагностика звонка на сервер (/invite/api/call-diag).
     private(set) var diag: Linia2CallDiag?
     /// LINIA2 (1018): собеседник ответил (звонящий) — до этого «Вызов…» и гудки, offer не отправляется.
@@ -2074,7 +2147,15 @@ class CallViewController: UIViewController {
         }
         cameraManager.web = webRTCClient.web
         Linia2TestProbe.callEngine = webRTCClient.isWebEngine ? 2 : 1
+        l2PipV2 = Linia2PiPVideo.enabled && !webRTCClient.isWebEngine
+        if l2PipV2 && !isAudioOnlyCall {
+            cameraManager.multitaskingWanted = true
+            cameraManager.onInterruption = { [weak self] on, why in self?.l2CameraInterruption(on, why) }
+        }
         cameraManager.setupCamera()
+        if cameraManager.multitaskingWanted {
+            diag?.add(["type": "cam-bg", "multitasking": cameraManager.multitaskingEnabled ? 1 : 0])
+        }
         if !self.isAudioOnlyCall && !cameraDenied {
             cameraManager.startCapture()
         }
@@ -2373,6 +2454,9 @@ class CallViewController: UIViewController {
             webRTCClient.removeRemoteRenderer(pip.renderer)
             pip.stop()
         }
+        l2StopPipV2()
+        l2BgCamTimer?.invalidate()
+        l2BgCamTimer = nil
         self.pip = nil
         self.webRTCClient.disconnect()
         cameraManager.stopCapture()
@@ -2690,6 +2774,7 @@ extension CallViewController: WebRTCClientDelegate {
             }
             self.remoteView.isHidden = !remoteLive
             self.linia2SetAvatarVisible(!remoteLive)
+            if #available(iOS 15.0, *), let p = self.pip as? Linia2CallPiPVideo { p.setRemoteLive(remoteLive) }
         }
     }
 
@@ -3607,10 +3692,13 @@ extension CallViewController {
         // Свернули приложение: своё видео на паузе (камера в фоне недоступна), вернулись — продолжить.
         observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self = self, self.cameraManager.isCapturing else { return }
+            if self.l2PipV2 { self.l2BackgroundCamera(); return }
             self.webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventMuted)
         })
         observers.append(nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, self.cameraManager.isCapturing, !self.isHeld else { return }
+            guard let self = self else { return }
+            if self.l2PipV2 { self.l2ForegroundCamera() }
+            guard self.cameraManager.isCapturing, !self.isHeld else { return }
             self.webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventUnmuted)
         })
         uiTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.linia2Tick() }
@@ -3632,6 +3720,7 @@ extension CallViewController {
         linia2LadderTick()
         linia2SignalingTick()
         l2Tick()
+        l2PipTick()
     }
 
     /// «Плохая связь»: потери входящих пакетов > 10% или RTT > 800 мс (статистика WebRTC, каждые 2 с).
@@ -3742,6 +3831,10 @@ extension CallViewController {
     /// Картинка-в-картинке для видеозвонка (iOS 15+): при сворачивании приложения видео собеседника — в окне PiP.
     func linia2SetupPiP() {
         guard pip == nil else { return }
+        if l2PipV2 {
+            l2SetupPipV2()
+            return
+        }
         if #available(iOS 15.0, *), AVPictureInPictureController.isPictureInPictureSupported() {
             let p = Linia2CallPiP(sourceView: remoteView)
             webRTCClient.addRemoteRenderer(p.renderer)
@@ -3941,6 +4034,10 @@ extension CallViewController {
             webRTCClient.removeRemoteRenderer(p.renderer)
             p.stop()
         }
+        l2StopPipV2()
+        l2PipV2 = false   // дальше камерой и фоном владеет страница — как в 1026
+        l2BgCamTimer?.invalidate()
+        l2BgCamTimer = nil
         pip = nil
         guard webRTCClient.linia2CommitWebSwitch(audioOnly: isAudioOnlyCall, caller: callDirection == .outgoing, video: wasVideo) else {
             st.switching = false
@@ -4553,5 +4650,118 @@ extension WebRTCClient {
             s.parameters = p
         }
         onDiagEvent?(["type": "audio-cap", "bps": bps])
+    }
+}
+
+// MARK: - LINIA2 (1027): картинка-в-картинке v2 и камера в фоне (features.callPipVideo)
+
+extension CallViewController {
+    /// Окно PiP: видео собеседника (переезжает на новый трек сам), своё видео в углу, события — в call_diag.
+    fileprivate func l2SetupPipV2() {
+        guard #available(iOS 15.0, *) else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else {
+            diag?.add(["type": "pip", "state": "unsupported"])
+            return
+        }
+        let p = Linia2CallPiPVideo(sourceView: view, peerName: peerNameLabel.text)
+        p.onEvent = { [weak self] ev in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if (ev["state"] as? String) == "start" { self.l2PipStartsTotal += 1 }
+                self.diag?.add(ev)
+            }
+        }
+        p.onActiveChanged = { [weak self] _ in self?.l2PipTick() }
+        webRTCClient.linia2AttachExtraRemote(p.remote)
+        webRTCClient.linia2AttachLocal(p.local)
+        p.setRemoteLive(!remoteView.isHidden)
+        p.setLocalVisible(cameraManager.isCapturing && !isHeld)
+        pip = p
+        diag?.add(["type": "pip", "state": "ready", "track": webRTCClient.linia2HasRemoteTrack ? 1 : 0])
+    }
+
+    fileprivate func l2StopPipV2() {
+        guard #available(iOS 15.0, *), let p = pip as? Linia2CallPiPVideo else { return }
+        webRTCClient.linia2DetachExtraRemote(p.remote)
+        webRTCClient.linia2DetachLocal(p.local)
+        p.stop()
+    }
+
+    /// Ушли в фон во время видеозвонка: камера продолжает снимать, пока это позволяет система (окно PiP).
+    /// Нет кадров камеры > 1,5 с или камера прервана — собеседнику «камера на паузе» (video:muted), а не замёрзший кадр;
+    /// кадры пошли снова — video:unmuted. Камера в фоне недоступна совсем (iOS 16–17 без entitlement) — пауза сразу.
+    fileprivate func l2BackgroundCamera() {
+        l2BgCamTimer?.invalidate()
+        l2BgCamTimer = nil
+        guard !isHeld else { return }
+        if !cameraManager.multitaskingEnabled {
+            webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventMuted)
+            l2BgCamPaused = true
+            diag?.add(["type": "cam-bg", "state": "pause", "why": "no-multitasking"])
+            return
+        }
+        l2BgCamTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.l2BgCamCheck() }
+    }
+
+    fileprivate func l2ForegroundCamera() {
+        l2BgCamTimer?.invalidate()
+        l2BgCamTimer = nil
+        if l2BgCamPaused { diag?.add(["type": "cam-bg", "state": "foreground"]) }
+        l2BgCamPaused = false   // video:unmuted отправит общий обработчик возврата (как в 1026)
+    }
+
+    private func l2BgCamCheck(interrupted: Bool = false, why: String = "stall") {
+        guard !closed, UIApplication.shared.applicationState != .active else { return }
+        guard cameraManager.isCapturing, !isHeld else { l2BgCamPaused = false; return }
+        let stalled = interrupted || cameraManager.lastFrameAge > 1.5
+        if stalled && !l2BgCamPaused {
+            l2BgCamPaused = true
+            webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventMuted)
+            diag?.add(["type": "cam-bg", "state": "pause", "why": why])
+        } else if !stalled && l2BgCamPaused {
+            l2BgCamPaused = false
+            webRTCClient.sendOverDataChannel(event: WebRTCClient.kVideoEventUnmuted)
+            diag?.add(["type": "cam-bg", "state": "resume"])
+        }
+    }
+
+    /// Система прервала камеру (PiP спрятан, камеру взяло другое приложение…) / прерывание закончилось.
+    fileprivate func l2CameraInterruption(_ on: Bool, _ why: String) {
+        diag?.add(["type": "cam-interrupt", "state": on ? "start" : "end", "why": why])
+        if on {
+            if UIApplication.shared.applicationState != .active { l2BgCamCheck(interrupted: true, why: why) }
+        } else {
+            // Кадры пойдут снова — сторож снимет паузу по первому кадру.
+        }
+    }
+
+    /// Раз в секунду: своё видео в окне PiP — пока камера включена; тестовый крючок l2.call.pip.
+    fileprivate func l2PipTick() {
+        guard l2PipV2 else { return }
+        var probe: [(String, Int)] = [("v2", 1), ("mt", cameraManager.multitaskingEnabled ? 1 : 0), ("camp", l2BgCamPaused ? 1 : 0),
+                                      ("pips", l2PipStartsTotal), ("trk", webRTCClient.linia2HasRemoteTrack ? 1 : 0)]
+        if #available(iOS 15.0, *) {
+            probe.append(("ok", AVPictureInPictureController.isPictureInPictureSupported() ? 1 : 0))
+            if let p = pip as? Linia2CallPiPVideo {
+                p.setLocalVisible(cameraManager.isCapturing && !isHeld)
+                let r = p.remote.counters, l = p.local.counters
+                probe += [("n", 1), ("act", p.isActive ? 1 : 0), ("pipf", r.active), ("rvf", r.total), ("renq", r.enqueued),
+                          ("lfails", r.failures), ("lvf", l.total)]
+            } else {
+                probe.append(("n", 0))
+            }
+        }
+        guard Linia2TestHook.enabled else { return }
+        if l2PipProbe == nil {
+            let v = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+            v.isAccessibilityElement = true
+            v.accessibilityIdentifier = "l2.call.pip"
+            v.accessibilityLabel = "pip-state"
+            v.backgroundColor = .clear
+            v.isUserInteractionEnabled = false
+            view.addSubview(v)
+            l2PipProbe = v
+        }
+        l2PipProbe?.accessibilityValue = probe.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
     }
 }
