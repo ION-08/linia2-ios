@@ -226,10 +226,9 @@ class MessageViewLayout: UICollectionViewFlowLayout {
     }
 
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
-        guard l2Fast, let cv = collectionView else { return true }
-        // feedFast: ячейки зависят только от ширины; при прокрутке — лишь липкая плашка «Закреплённое».
-        if newBounds.width != cv.bounds.width { return true }
-        return (attrHeader?.frame.height ?? 0) > 0
+        // Как раньше — true (прокрутка и жесты опираются на это); при feedFast контекст ниже — только плашка
+        // «Закреплённое», prepare() при той же ширине ничего не пересчитывает (O(1)).
+        return true
     }
 
     override func invalidationContext(forBoundsChange newBounds: CGRect) -> UICollectionViewLayoutInvalidationContext {
