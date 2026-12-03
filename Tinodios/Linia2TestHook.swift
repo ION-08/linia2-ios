@@ -116,6 +116,7 @@ enum Linia2TestHook {
         rv.accessibilityLabel = "test-react"
         rv.backgroundColor = .clear
         box.addSubview(rv)
+        box.addSubview(Linia2TestFeedView.make(w.bounds))   // LINIA2 (1027): «l2.test.feed» — состояние ленты
         vc.view = box
         w.rootViewController = vc
         w.isHidden = false

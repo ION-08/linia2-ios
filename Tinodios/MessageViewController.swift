@@ -287,6 +287,15 @@ class MessageViewController: UIViewController {
 
     internal var textSizeHelper = TextSizeHelper()
 
+    // LINIA2 (1027, features.feedFast): плавная лента (см. MessageViewController+MessageDisplayLogic.swift, «feedFast»).
+    lazy var l2FeedFast: Bool = Linia2FeedFast.enabled
+    /// Тема, в которой отформатирован текст сообщений (cachedContent хранит цвета).
+    var l2ContentStyle: UIUserInterfaceStyle = .unspecified
+    /// Эпоха раскладки: тема / Dynamic Type / поворот — все ячейки пересчитываются.
+    var l2LayoutEpoch = 0
+    /// Кэш размеров пузыря: объект сообщения → параметры замера и результат.
+    var l2MeasureCache: [ObjectIdentifier: L2MeasureEntry] = [:]
+
     // Currently playing or paused media player.
     internal var currentAudioPlayer: VLCMediaPlayer?
 
@@ -378,6 +387,9 @@ class MessageViewController: UIViewController {
         // Invalidate cached content in the messages since it was
         // tailored for the old device orientation.
         self.messages.forEach { ($0 as? StoredMessage)?.cachedContent = nil }
+        if l2FeedFast {
+            l2InvalidateAllMeasurements()
+        }
         // Force a full redraw so the view can readjust the messages
         // in the view for the new screen dimensions.
         self.collectionView?.reloadDataAndKeepOffset()
@@ -484,6 +496,10 @@ class MessageViewController: UIViewController {
 
         if let layout = collectionView?.collectionViewLayout as? MessageViewLayout {
             layout.delegate = self
+            layout.l2Fast = l2FeedFast
+        }
+        if Linia2TestHook.enabled {
+            Linia2FeedFast.probe = { [weak self] in self?.l2FeedDiag() ?? "none" }
         }
 
         self.collectionView.dataSource = self
@@ -537,6 +553,16 @@ class MessageViewController: UIViewController {
         }
         self.setInterfaceColors()
         linia2InstallChatBackground()
+        // LINIA2 (1027, feedFast): сообщения переиспользуются между обновлениями ленты — цвета текста (тема) и размеры
+        // (Dynamic Type) в отформатированном тексте надо пересчитать явно.
+        if l2FeedFast, let prev = previousTraitCollection,
+           prev.userInterfaceStyle != traitCollection.userInterfaceStyle ||
+            prev.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+            self.messages.forEach { ($0 as? StoredMessage)?.cachedContent = nil }
+            l2ContentStyle = traitCollection.userInterfaceStyle
+            l2InvalidateAllMeasurements()
+            collectionView?.reloadData()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -771,23 +797,25 @@ extension MessageViewController: UICollectionViewDataSource {
     func collectionView(_ collectionView: UICollectionView, viewForSupplementaryElementOfKind kind: String, at indexPath: IndexPath) -> UICollectionReusableView {
         if kind == UICollectionView.elementKindSectionHeader {
             let sectionHeader = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: String(describing: PinnedMessagesView.self), for: indexPath) as! PinnedMessagesView
-
-            // Configure header.
-            if self.pinnedMessageSeqs.isEmpty {
-                sectionHeader.isHidden = true
-            } else {
-                sectionHeader.delegate = self
-                sectionHeader.topicName = self.topicName
-                sectionHeader.pins = self.pinnedMessageSeqs
-                sectionHeader.selected = 0
-                sectionHeader.isHidden = false
-            }
-            sectionHeader.alpha = linia2Search == nil ? 1 : 0   // Дизайн: под строкой поиска плашку не показываем
-
+            configurePinnedHeader(sectionHeader)
             return sectionHeader
         }
 
         return UICollectionReusableView()
+    }
+
+    /// Плашка «Закреплённое» (заголовок секции).
+    func configurePinnedHeader(_ sectionHeader: PinnedMessagesView) {
+        if self.pinnedMessageSeqs.isEmpty {
+            sectionHeader.isHidden = true
+        } else {
+            sectionHeader.delegate = self
+            sectionHeader.topicName = self.topicName
+            sectionHeader.pins = self.pinnedMessageSeqs
+            sectionHeader.selected = 0
+            sectionHeader.isHidden = false
+        }
+        sectionHeader.alpha = linia2Search == nil ? 1 : 0   // Дизайн: под строкой поиска плашку не показываем
     }
 
     // Configure message cell for the given index: fill data and lay out subviews.
@@ -892,6 +920,10 @@ extension MessageViewController: UICollectionViewDataSource {
         cell.content.font = Constants.kContentFont
 
         let storedMessage = message as! StoredMessage
+        if l2FeedFast && storedMessage.cachedContent == nil && linia2ServiceText(message) == nil && !linia2IsRound(message) {
+            // feedFast: размер мог прийти из кэша — отформатированный текст (сброшенный поворотом/темой) создать здесь.
+            _ = calcContentSize(for: message, maxWidth: calcMaxContentWidth(for: message, avatarsVisible: avatarsVisible(message: message)))
+        }
         if let t = linia2ServiceText(message) {
             // LINIA2: свой переключатель самоуничтожения — «Вы включили …».
             cell.content.attributedText = NSAttributedString(string: t, attributes: [.font: Constants.kServiceFont, .foregroundColor: L2.textSecondary])
@@ -904,18 +936,7 @@ extension MessageViewController: UICollectionViewDataSource {
             cell.content.attributedText = text
         }
 
-        if let (image, tint) = deliveryMarker(for: message) {
-            cell.deliveryMarker.image = image
-            cell.deliveryMarker.tintColor = tint
-            // LINIA2: отметка доставки словами (VoiceOver и автотесты).
-            if let t = topic {
-                let st = t.msgReadCount(seq: message.seqId) > 0 ? "прочитано" : (t.msgRecvCount(seq: message.seqId) > 0 ? "доставлено" : "отправлено")
-                cell.deliveryMarker.isAccessibilityElement = true
-                cell.deliveryMarker.accessibilityLabel = "Статус"
-                cell.deliveryMarker.accessibilityValue = st
-                cell.deliveryMarker.accessibilityIdentifier = "l2.delivery.\(message.seqId)"
-            }
-        }
+        applyDeliveryMarker(cell: cell, message: message)
         // Дизайн: на фото без подписи время белое (на тёмной плашке поверх снимка), иначе — серое по серому.
         let markerTextColor = isFromCurrentSender(message: message) || linia2IsPureMedia(message) ? UIColor.white.withAlphaComponent(0.9) : L2.textSecondary
         if let ts = message.ts, !linia2IsServiceMessage(message) {
@@ -937,6 +958,22 @@ extension MessageViewController: UICollectionViewDataSource {
 
         if shouldShowProgressBar(for: message) {
             cell.showProgressBar()
+        }
+    }
+
+    /// Галочки «отправлено / доставлено / прочитано» (и подпись для VoiceOver и автотестов).
+    func applyDeliveryMarker(cell: MessageCell, message: Message) {
+        if let (image, tint) = deliveryMarker(for: message) {
+            cell.deliveryMarker.image = image
+            cell.deliveryMarker.tintColor = tint
+            // LINIA2: отметка доставки словами (VoiceOver и автотесты).
+            if let t = topic {
+                let st = t.msgReadCount(seq: message.seqId) > 0 ? "прочитано" : (t.msgRecvCount(seq: message.seqId) > 0 ? "доставлено" : "отправлено")
+                cell.deliveryMarker.isAccessibilityElement = true
+                cell.deliveryMarker.accessibilityLabel = "Статус"
+                cell.deliveryMarker.accessibilityValue = st
+                cell.deliveryMarker.accessibilityIdentifier = "l2.delivery.\(message.seqId)"
+            }
         }
     }
 
@@ -1188,10 +1225,23 @@ extension MessageViewController: MessageViewLayoutDelegate {
 
         // Size of the message bubble.
         let showUploadProgress = shouldShowProgressBar(for: message)
-        let containerSize = calcContainerSize(for: message, avatarsVisible: hasAvatars, progressVisible: showUploadProgress)
-        let timeInline = textSizeHelper.lastTimeInline && !isCentered
-        // Get cell size.
-        let cellSize = !isDeleted ? calcCellSize(forItemAt: indexPath) : containerSize
+        let containerSize: CGSize
+        let timeInline: Bool
+        let cellSize: CGSize
+        if l2FeedFast {
+            // LINIA2 (1027, feedFast): размер пузыря — из кэша; без второго замера в calcCellSize.
+            let m = l2ContainerSize(for: message, avatarsVisible: hasAvatars, progressVisible: showUploadProgress)
+            containerSize = m.size
+            timeInline = m.timeInline && !isCentered
+            cellSize = !isDeleted ? CGSize(width: calcCellWidth(), height: calcCellHeightFromContent(
+                for: message, at: indexPath, containerHeight: containerSize.height,
+                avatarsVisible: hasAvatars, progressVisible: showUploadProgress)) : containerSize
+        } else {
+            containerSize = calcContainerSize(for: message, avatarsVisible: hasAvatars, progressVisible: showUploadProgress)
+            timeInline = textSizeHelper.lastTimeInline && !isCentered
+            // Get cell size.
+            cellSize = !isDeleted ? calcCellSize(forItemAt: indexPath) : containerSize
+        }
         attr.cellSpacing = Constants.kVerticalCellSpacing
         // LINIA2: место под пилюли реакций — внутри ячейки (а не в отступе между ячейками): иначе пилюля
         // лежала за границами ячейки, касание и доступность (XCUITest «scroll to visible») до неё не доходили.

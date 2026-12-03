@@ -69,9 +69,24 @@ extension MessageViewController {
             visible.append(m)
         }
         let changed = map != linia2Reactions || mine.mapValues { Set($0.keys) } != linia2MyReactions.mapValues { Set($0.keys) }
+        // LINIA2 (1027, feedFast): какие сообщения затронуты — только их ячейки (раскладка сверит место под реакции).
+        var touched = Set<Int>()
+        if changed && l2FeedFast {
+            for seq in Set(map.keys).union(linia2Reactions.keys) where map[seq] != linia2Reactions[seq] { touched.insert(seq) }
+            for seq in Set(mine.keys).union(linia2MyReactions.keys)
+                where Set(mine[seq].map { Array($0.keys) } ?? []) != Set(linia2MyReactions[seq].map { Array($0.keys) } ?? []) { touched.insert(seq) }
+        }
         linia2Reactions = map
         linia2MyReactions = mine
-        if changed {
+        if changed && l2FeedFast {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, let cv = self.collectionView else { return }
+                cv.collectionViewLayout.invalidateLayout()
+                cv.layoutIfNeeded()
+                self.l2ReconfigureExisting(touched.compactMap { self.messageSeqIdIndex[$0] })
+                self.linia2RerenderVisibleReactions()
+            }
+        } else if changed {
             DispatchQueue.main.async { [weak self] in
                 self?.collectionView?.collectionViewLayout.invalidateLayout()
                 self?.collectionView?.reloadData()

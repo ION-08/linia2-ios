@@ -787,6 +787,11 @@ final class TinodiosUITests: XCTestCase {
             }
             drags += 1
         }
+        if !m.exists {
+            // LINIA2 (1027): состояние ленты из приложения — для разбора.
+            let att = XCTAttachment(string: any("l2.test.feed").value as? String ?? "none")
+            att.name = "feed-state"; att.lifetime = .keepAlways; add(att)
+        }
         return wait(m, "сообщение «\(text)»", timeout: 1)
     }
 
