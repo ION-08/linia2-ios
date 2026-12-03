@@ -382,6 +382,39 @@ enum Linia2FeedFast {
         return (UIImage(cgImage: cg, scale: scale, orientation: .up), pixel)
     }
 
+    // MARK: feedFast2 — фоновая подготовка текста (форматирование Drafty → NSAttributedString вне главного потока)
+
+    /// Снимок параметров ленты открытого чата (задаёт главный поток, читает очередь интерактора).
+    struct PrepContext {
+        let topic: String
+        let cellWidth: CGFloat
+        let screenWidth: CGFloat
+        let frameHeight: CGFloat
+        let groupAvatars: Bool
+        let myUid: String?
+        let dark: Bool
+    }
+    private static let prepLock = NSLock()
+    private static var prepCtx: PrepContext?
+    /// Объект сообщения → с какой шириной и темой подготовлен текст (главный поток сверяет перед замером).
+    private static var prepKeys: [ObjectIdentifier: (width: CGFloat, dark: Bool)] = [:]
+
+    static var prepEnabled: Bool { downsampleImages }
+    static var prepContext: PrepContext? {
+        get { prepLock.lock(); defer { prepLock.unlock() }; return prepCtx }
+        set { prepLock.lock(); prepCtx = newValue; prepLock.unlock() }
+    }
+    static func notePrepared(_ m: AnyObject, width: CGFloat, dark: Bool) {
+        prepLock.lock()
+        prepKeys[ObjectIdentifier(m)] = (width, dark)
+        if prepKeys.count > 5000 { prepKeys.removeAll() }
+        prepLock.unlock()
+    }
+    static func takePrepared(_ m: AnyObject) -> (width: CGFloat, dark: Bool)? {
+        prepLock.lock(); defer { prepLock.unlock() }
+        return prepKeys.removeValue(forKey: ObjectIdentifier(m))
+    }
+
     /// Только под -l2-uitest: состояние ленты открытого чата (MessageViewController.l2FeedDiag).
     static var probe: (() -> String)?
 

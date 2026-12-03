@@ -601,6 +601,15 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
             }
         }
         Linia2FeedFast.note("load:full=\(full ? 1 : 0),synced=\(synced.count),max=\(synced.last?.seqId ?? -1),res=\(result?.count ?? -1),pages=\(self.pagesToLoad)")
+        if let r = result, Linia2FeedFast.prepEnabled, let ctx = Linia2FeedFast.prepContext, ctx.topic == t.name {
+            // feedFast2: новые сообщения (их главный поток ещё не видел) — форматирование здесь, а не в раскладке.
+            let knownIds = Set(known.values.map { ObjectIdentifier($0) })
+            let sp2 = Linia2FeedFast.signposter.beginInterval("feed.prep")
+            for m in r where m.cachedContent == nil && !knownIds.contains(ObjectIdentifier(m)) {
+                MessageViewController.l2Prepare(m, ctx)
+            }
+            Linia2FeedFast.signposter.endInterval("feed.prep", sp2)
+        }
         if let r = result {
             self.messages = r
             if r.count > self.pagesToLoad * perPage {

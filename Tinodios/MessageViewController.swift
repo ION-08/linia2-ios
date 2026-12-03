@@ -545,6 +545,8 @@ class MessageViewController: UIViewController {
         self.goToLatestButtonBottomAnchor.constant = -barH - 16
         self.linia2BurnLabelBottom?.constant = -barH - 4
 
+        l2UpdatePrepContext()   // feedFast2: параметры для фоновой подготовки текста
+
         // Otherwise setting contentInset after viewDidAppear will be animated.
         if isInitialLayout {
             defer { isInitialLayout = false }

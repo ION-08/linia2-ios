@@ -340,6 +340,13 @@ extension MessageViewController {
         if let e = l2MeasureCache[id], e.message === sm, e.key == key, sm.cachedContent != nil {
             return (e.size, e.timeInline)
         }
+        if let p = Linia2FeedFast.takePrepared(sm) {
+            // Текст подготовлен в фоне — те же ли ширина и тема? Нет — отформатировать заново здесь.
+            let expected = calcMaxContentWidth(for: message, avatarsVisible: avatarsVisible)
+            if abs(p.width - expected) > 0.5 || p.dark != (traitCollection.userInterfaceStyle == .dark) {
+                sm.cachedContent = nil
+            }
+        }
         let size = calcContainerSize(for: message, avatarsVisible: avatarsVisible, progressVisible: progressVisible)
         let timeInline = textSizeHelper.lastTimeInline
         l2MeasureCache[id] = L2MeasureEntry(message: sm, key: key, size: size, timeInline: timeInline)
@@ -347,6 +354,41 @@ extension MessageViewController {
             l2MeasureCache = l2MeasureCache.filter { $0.value.message != nil }
         }
         return (size, timeInline)
+    }
+
+    /// feedFast2: снимок параметров ленты для фоновой подготовки текста (в очереди интерактора).
+    func l2UpdatePrepContext() {
+        guard l2FeedFast2, let cv = collectionView, cv.frame.width > 0, let name = topicName else { return }
+        Linia2FeedFast.prepContext = Linia2FeedFast.PrepContext(
+            topic: name, cellWidth: calcCellWidth(), screenWidth: cv.bounds.width, frameHeight: cv.frame.height,
+            groupAvatars: (topic?.isGrpType ?? false) && !(topic?.isChannel ?? false),
+            myUid: myUID, dark: traitCollection.userInterfaceStyle == .dark)
+    }
+
+    /// feedFast2 (очередь интерактора, только для новых объектов, которых главный поток ещё не видел):
+    /// отформатировать текст сообщения теми же параметрами, что calcContentSize, — главный поток только измеряет.
+    static func l2Prepare(_ m: StoredMessage, _ c: Linia2FeedFast.PrepContext) {
+        guard m.cachedContent == nil, !Linia2StaleCall.mayChange(m), m.content != nil || m.isDeleted else { return }
+        if !m.isDeleted, let head = m.head, head["replace"] == nil,
+           head[Linia2Burn.kModeHeader] != nil || head[Linia2Burn.kScreenshotHeader] != nil || head[Linia2Burn.kAutoDeleteHeader] != nil {
+            return   // системная строка — свой текст
+        }
+        let round = Linia2Round.roundEntity(m) != nil
+        if !m.isDeleted && round { return }
+        let outgoing = m.from == c.myUid
+        let pure = !m.isDeleted && m.isVisualMedia && !round &&
+            (m.content?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let insets = pure ? Constants.kL2MediaInset : (outgoing ? Constants.kOutgoingMessageContentInset : Constants.kIncomingMessageContentInset)
+        let avatarW: CGFloat = c.groupAvatars && !outgoing ? Constants.kAvatarSize : 0
+        let far = max(Constants.kFarSideHorizontalSpacing, c.cellWidth - (c.screenWidth * Constants.kMaxBubbleWidthFraction).rounded(.down))
+        let maxWidth = c.cellWidth - avatarW - far - insets.left - insets.right
+        guard maxWidth > 0 else { return }
+        let color: UIColor = m.isDeleted ? Constants.kDeletedMessageTextColor :
+            (c.dark ? (outgoing ? Constants.kOutgoingTextColorDark : Constants.kIncomingTextColorDark)
+                    : (outgoing ? Constants.kOutgoingTextColorLight : Constants.kIncomingTextColorLight))
+        _ = m.attributedContent(fitIn: CGSize(width: maxWidth, height: c.frameHeight * 0.66),
+                                withDefaultAttributes: [.font: Constants.kContentFont, .foregroundColor: color])
+        Linia2FeedFast.notePrepared(m, width: maxWidth, dark: c.dark)
     }
 
     /// Тема, Dynamic Type, поворот: пересчитать все размеры и всю раскладку.
@@ -420,6 +462,7 @@ extension MessageViewController {
         guard let cv = collectionView else { return }
         let sp = Linia2FeedFast.signposter.beginInterval("feed.apply")
         defer { Linia2FeedFast.signposter.endInterval("feed.apply", sp) }
+        l2UpdatePrepContext()
 
         var seqIndex: [Int: Int] = [:]
         seqIndex.reserveCapacity(newData.count)
