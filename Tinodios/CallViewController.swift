@@ -1784,6 +1784,8 @@ class CallViewController: UIViewController {
     /// Тестовый крючок PiP (только -l2-uitest): l2.call.pip, значение «pipok=… pips=… pipf=…».
     private var l2PipProbe: UIView?
     private var l2PipStartsTotal = 0
+    /// Только -l2-uitest и устройство без PiP: счётчик кадров собеседника.
+    private var l2TestFrameCounter: Linia2TestFrameCounter?
     /// LINIA2: диагностика звонка на сервер (/invite/api/call-diag).
     private(set) var diag: Linia2CallDiag?
     /// LINIA2 (1018): собеседник ответил (звонящий) — до этого «Вызов…» и гудки, offer не отправляется.
@@ -4661,6 +4663,12 @@ extension CallViewController {
         guard #available(iOS 15.0, *) else { return }
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             diag?.add(["type": "pip", "state": "unsupported"])
+            // Автотест (симулятор без PiP): счётчик кадров собеседника для крючка l2.call.pip (rvf).
+            if Linia2TestHook.enabled, l2TestFrameCounter == nil {
+                let c = Linia2TestFrameCounter()
+                webRTCClient.linia2AttachExtraRemote(c)
+                l2TestFrameCounter = c
+            }
             return
         }
         let p = Linia2CallPiPVideo(sourceView: view, peerName: peerNameLabel.text)
@@ -4681,6 +4689,7 @@ extension CallViewController {
     }
 
     fileprivate func l2StopPipV2() {
+        if let c = l2TestFrameCounter { webRTCClient.linia2DetachExtraRemote(c); l2TestFrameCounter = nil }
         guard #available(iOS 15.0, *), let p = pip as? Linia2CallPiPVideo else { return }
         webRTCClient.linia2DetachExtraRemote(p.remote)
         webRTCClient.linia2DetachLocal(p.local)
@@ -4749,6 +4758,7 @@ extension CallViewController {
                           ("lfails", r.failures), ("lvf", l.total)]
             } else {
                 probe.append(("n", 0))
+                if let c = l2TestFrameCounter { probe.append(("rvf", c.count)) }
             }
         }
         guard Linia2TestHook.enabled else { return }
@@ -4763,5 +4773,17 @@ extension CallViewController {
             l2PipProbe = v
         }
         l2PipProbe?.accessibilityValue = probe.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
+    }
+}
+
+/// Автотест: считает кадры видео собеседника (симулятор без PiP).
+final class Linia2TestFrameCounter: NSObject, RTCVideoRenderer {
+    private let lock = NSLock()
+    private var n = 0
+    var count: Int { lock.lock(); defer { lock.unlock() }; return n }
+    func setSize(_ size: CGSize) {}
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard frame != nil else { return }
+        lock.lock(); n += 1; lock.unlock()
     }
 }
