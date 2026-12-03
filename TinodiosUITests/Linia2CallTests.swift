@@ -769,8 +769,11 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         // Видео собеседника пошло, окно PiP подготовлено.
         let s0 = waitPip("до сворачивания", timeout: 30) { ($0["rvf"] ?? 0) > 10 && ($0["n"] ?? 0) == 1 }
         XCTAssertEqual(s0["v2"], 1, "PiP v2 не включён (features.callPipVideo)")
-        XCTAssertEqual(s0["ok"], 1, "PiP не поддерживается на устройстве теста")
-        XCTAssertEqual(s0["n"], 1, "окно PiP не создано (видео собеседника не пришло?)")
+        // Симулятор GitHub: AVPictureInPictureController.isPictureInPictureSupported() == false (прогон 47126493964) —
+        // тогда проверяется только «свернуть → вернуться: звонок идёт, видео собеседника идёт, без вылета».
+        let pipOK = s0["ok"] == 1
+        if pipOK { XCTAssertEqual(s0["n"], 1, "окно PiP не создано (видео собеседника не пришло?)") }
+        else { note("PiP не поддерживается на этом устройстве (симулятор) — проверка окна PiP пропущена") }
         XCTAssertGreaterThan(s0["rvf"] ?? 0, 10, "нет кадров видео собеседника до сворачивания")
         screenshot("pip-before")
 
@@ -780,10 +783,12 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         XCTAssertNotEqual(app.state, .notRunning, "приложение закрылось в фоне (вылет)")
 
         returnToCall()
-        let s1 = waitPip("после возврата", timeout: 10) { ($0["pips"] ?? 0) > (s0["pips"] ?? 0) && ($0["act"] ?? 1) == 0 }
-        XCTAssertGreaterThan(s1["pips"] ?? 0, s0["pips"] ?? 0, "PiP не запустился при сворачивании видеозвонка")
-        XCTAssertGreaterThan((s1["pipf"] ?? 0) - (s0["pipf"] ?? 0), 0, "в окне PiP не было ни одного кадра собеседника (чёрное окно)")
-        XCTAssertEqual(s1["act"], 0, "окно PiP не закрылось после возврата в приложение")
+        let s1 = waitPip("после возврата", timeout: pipOK ? 10 : 2) { ($0["pips"] ?? 0) > (s0["pips"] ?? 0) && ($0["act"] ?? 1) == 0 }
+        if pipOK {
+            XCTAssertGreaterThan(s1["pips"] ?? 0, s0["pips"] ?? 0, "PiP не запустился при сворачивании видеозвонка")
+            XCTAssertGreaterThan((s1["pipf"] ?? 0) - (s0["pipf"] ?? 0), 0, "в окне PiP не было ни одного кадра собеседника (чёрное окно)")
+            XCTAssertEqual(s1["act"], 0, "окно PiP не закрылось после возврата в приложение")
+        }
         XCTAssertTrue(talking.evaluate(with: state), "звонок оборвался после сворачивания: \(state.label)")
         // Видео собеседника продолжает идти.
         let rvf1 = s1["rvf"] ?? 0
