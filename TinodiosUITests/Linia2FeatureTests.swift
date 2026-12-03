@@ -136,20 +136,22 @@ final class L2PeerClient {
             pending[id] = i
         }
         var seqs = [Int?](repeating: nil, count: texts.count)
+        var codes: [String] = []
         let end = Date().addingTimeInterval(timeout)
         while !pending.isEmpty && Date() < end {
             guard let m = receiveOne(timeout: max(0.5, end.timeIntervalSinceNow)) else { continue }
             if let d = m["data"] as? [String: Any] { datas.append(d) }
             if let c = m["ctrl"] as? [String: Any], let id = c["id"] as? String, let i = pending.removeValue(forKey: id) {
                 seqs[i] = (c["params"] as? [String: Any])?["seq"] as? Int
+                if seqs[i] == nil { codes.append("\(c["code"] ?? "?")") }
             }
         }
-        // Часть ctrl может «потеряться» в клиенте (ответ съел незавершённый receive прошлого запроса), хотя сообщения
-        // на сервере есть. Собеседник в чате один, seq идут подряд: восстановить по известным, если они согласуются.
-        if let i = seqs.firstIndex(where: { $0 != nil }), let s0 = seqs[i] {
-            let base = s0 - i
-            if seqs.enumerated().allSatisfy({ $0.element == nil || $0.element == base + $0.offset }) {
-                return Array(base ..< base + texts.count)
+        // Сервер может отклонить часть пачки (ограничение частоты) — дослать отклонённые по одному.
+        if !codes.isEmpty { print("L2-BURST: отклонено \(codes.count), коды \(Set(codes))") }
+        for i in seqs.indices where seqs[i] == nil {
+            for attempt in 0..<5 {
+                if attempt > 0 { usleep(700_000) }
+                if let q = publish(topic, content: texts[i], head: [:]) { seqs[i] = q; break }
             }
         }
         return seqs.compactMap { $0 }
@@ -920,7 +922,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         let tag = "Пачка" + run
         let seqs = b.publishBurst(topic, texts: (0..<200).map { "\(tag)-\($0)" })
         XCTAssertEqual(seqs.count, 200, "собеседник отправил не все 200 сообщений")
-        guard let last = seqs.last else { return }
+        guard let last = seqs.max() else { return }
         waitFeedHas(last, "последнее сообщение пачки")
         sleep(2)
         attachFeed(fast ? "feed-after-burst-fast" : "feed-after-burst-legacy")
@@ -969,7 +971,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         let tag2 = "Ещё" + run
         let more = b.publishBurst(topic, texts: (0..<10).map { "\(tag2)-\($0)" })
         XCTAssertEqual(more.count, 10, "собеседник отправил не все 10 сообщений")
-        if let l2 = more.last { waitFeedHas(l2, "новые сообщения при прокрутке вверх") }
+        if let l2 = more.max() { waitFeedHas(l2, "новые сообщения при прокрутке вверх") }
         sleep(2)
         let off1 = Int(feedProbe()["off"] ?? "") ?? -1
         attachFeed(fast ? "feed-scrolled-fast" : "feed-scrolled-legacy")
