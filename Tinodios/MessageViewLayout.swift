@@ -373,7 +373,9 @@ enum Linia2FeedFast {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
+            // Без немедленного декода: битмап (уже уменьшенный) декодируется при первой отрисовке, а не при
+            // раскладке — открытие чата не ждёт декода всех картинок страницы.
+            kCGImageSourceShouldCacheImmediately: false,
             kCGImageSourceThumbnailMaxPixelSize: min(maxPixel, Int(max(w, h))),
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
