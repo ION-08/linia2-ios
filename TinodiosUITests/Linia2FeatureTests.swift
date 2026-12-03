@@ -883,6 +883,58 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         try feedBurst(fast: false)
     }
 
+    /// Старое сообщение за пределами первой страницы: протяжками по краю ленты (как revealMessage в TinodiosUITests)
+    /// лента листается к старым, подгрузка истории срабатывает, сообщение появляется (feedFast=true).
+    func testL3_ScrollToOlderAndLoadFast() throws {
+        try scrollToOlder(fast: true)
+    }
+
+    /// То же при feedFast=false.
+    func testL4_ScrollToOlderAndLoadLegacy() throws {
+        app.launchArguments.append("-l2-feature-off=feedFast")
+        try scrollToOlder(fast: false)
+    }
+
+    private func scrollToOlder(fast: Bool) throws {
+        openPeerChat()
+        let (b, topic) = try peer()
+        let run = Self.stamp + "-" + String(Int.random(in: 100...999))
+        let old = "Старое " + run
+        XCTAssertNotNil(b.publish(topic, content: old, head: [:]), "собеседник не отправил старое сообщение")
+        let noise = b.publishBurst(topic, texts: (0..<30).map { "Шум \(run)-\($0)" })
+        XCTAssertEqual(noise.count, 30, "собеседник отправил не все 30 сообщений")
+        // Переоткрыть чат: из базы — последняя страница (24), «Старое» за её пределами.
+        any("l2.chat.back").tap()
+        sleep(2)
+        openChat(with: peerName)
+        wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода")
+        sleep(3)
+        attachFeed(fast ? "older-open-fast" : "older-open-legacy")
+        let m = labelContains(old)
+        var drags = 0
+        while drags < 20 {
+            var top: CGFloat = 0
+            for e in [app.navigationBars.firstMatch, any("l2.chat.back"), any("l2.chat.title")] where e.exists { top = max(top, e.frame.maxY) }
+            let input = app.textViews["l2.chat.input"].firstMatch
+            let bottom = input.exists ? input.frame.minY : app.frame.maxY
+            if m.exists && m.frame.minY >= top + 2 && m.frame.maxY <= bottom - 2 { break }
+            let h = app.frame.height
+            let a = (top + (bottom - top) * 0.25) / h, bb = (top + (bottom - top) * 0.75) / h
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: a))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: bb))
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: XCUIGestureVelocity(rawValue: 600), thenHoldForDuration: 0.3)
+            usleep(800_000)
+            drags += 1
+            if drags % 5 == 0 { attachFeed((fast ? "older-drag-fast-" : "older-drag-legacy-") + String(drags)) }
+        }
+        attachFeed(fast ? "older-end-fast" : "older-end-legacy")
+        screenshot(fast ? "older-end-fast" : "older-end-legacy")
+        XCTAssertTrue(m.exists, "старое сообщение не появилось после \(drags) протяжек к старым")
+        let p = feedProbe()
+        XCTAssertEqual(p["dup"], "0", "дубли в ленте")
+        XCTAssertEqual(p["unsorted"], "0", "порядок нарушен")
+    }
+
     /// Состояние ленты из приложения («l2.test.feed»): ff, n, dup, unsorted, off, h, seqs=…
     private func feedProbe() -> [String: String] {
         let v = any("l2.test.feed").value as? String ?? ""
