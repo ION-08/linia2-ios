@@ -441,7 +441,13 @@ class FormatNode: CustomStringConvertible {
         wrapper.draftyEntityKey = attachment.draftyEntityKey
 
         var image: UIImage?
-        if let bits = attachment.bits, let preview = UIImage(data: bits) {
+        var bitsPixelSize: CGSize?
+        if Linia2FeedFast.downsampleImages, let bits = attachment.bits,
+           let thumb = Linia2FeedFast.decodeThumbnail(bits, maxPoints: size) {
+            // LINIA2 (1028, feedFast2): встроенная картинка — декод сразу в размер на экране (ImageIO), без полного битмапа.
+            image = thumb.image
+            bitsPixelSize = thumb.pixelSize
+        } else if let bits = attachment.bits, let preview = UIImage(data: bits) {
             // FIXME: maybe cache result of converting Data to image (using topic+message_id as key).
             // KingfisherManager.shared.cache.store(T##image: KFCrossPlatformImage##KFCrossPlatformImage, forKey: T##String)
             image = preview
@@ -453,6 +459,8 @@ class FormatNode: CustomStringConvertible {
         if let width = attachment.width, let height = attachment.height, width > 0 && height > 0 {
             // Sender provider valid width and height of the image.
             originalSize = CGSize(width: width, height: height)
+        } else if let px = bitsPixelSize {
+            originalSize = px   // как UIImage(data:) — размер в пикселях при scale 1
         } else if let image = image {
             originalSize = image.size
         } else {

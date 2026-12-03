@@ -32,7 +32,9 @@ public class AsyncImageTextAttachment: EntityTextAttachment {
     }
 
     public func startDownload(onError errorImage: UIImage) {
-        Utils.fetchTinodeResource(from: url)
+        // LINIA2 (1028, feedFast2): уменьшить до размера вложения на экране (декод в фоне).
+        let target: CGSize? = Linia2FeedFast.downsampleImages && bounds.width > 0 && bounds.height > 0 ? bounds.size : nil
+        Utils.fetchTinodeResource(from: url, downsampleTo: target)
             .then(onSuccess: { value in
                 if let done = self.postprocessing {
                     self.image = done(value!) ?? errorImage

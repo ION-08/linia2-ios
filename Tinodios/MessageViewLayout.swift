@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import ImageIO
 import os
 
 protocol MessageViewLayoutDelegate: AnyObject {
@@ -350,6 +351,34 @@ enum Linia2FeedFast {
     static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: true) }
 
     static let signposter = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "linia2", category: "feed")
+
+    /// LINIA2 (1028, feedFast2): картинки ленты — уменьшение при декоде (ImageIO / Kingfisher).
+    static var downsampleImages: Bool {
+        enabled && Linia2Config.shared.feature("feedFast2", default: true)
+    }
+
+    /// Декод картинки сразу в размер не больше maxPoints (в точках экрана) — без полного битмапа в памяти.
+    /// pixelSize — исходный размер в пикселях (для раскладки, как у UIImage(data:)).
+    static func decodeThumbnail(_ data: Data, maxPoints: CGSize) -> (image: UIImage, pixelSize: CGSize)? {
+        guard maxPoints.width > 0, maxPoints.height > 0,
+              let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0 else { return nil }
+        // Ориентация EXIF: UIImage(data:) учитывает её в size — тогда ширина и высота меняются местами.
+        let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let pixel = orientation >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        let scale = UIScreen.main.scale
+        let maxPixel = Int(ceil(max(maxPoints.width, maxPoints.height) * scale))
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(maxPixel, Int(max(w, h))),
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return (UIImage(cgImage: cg, scale: scale, orientation: .up), pixel)
+    }
 
     /// Только под -l2-uitest: состояние ленты открытого чата (MessageViewController.l2FeedDiag).
     static var probe: (() -> String)?

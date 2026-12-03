@@ -113,14 +113,21 @@ public class Utils {
     }
 
     // Initializes a download for a resource (typically, an image) from the provided url.
-    public static func fetchTinodeResource(from url: URL?) -> PromisedReply<UIImage> {
+    public static func fetchTinodeResource(from url: URL?, downsampleTo size: CGSize? = nil) -> PromisedReply<UIImage> {
         let modifier = AnyModifier { request in
             var request = request
             LargeFileHelper.addCommonHeaders(to: &request, using: Cache.tinode)
             return request
         }
         let p = PromisedReply<UIImage>()
-        KingfisherManager.shared.retrieveImage(with: url!.downloadURL, options: [.requestModifier(modifier)], completionHandler: { result in
+        var options: KingfisherOptionsInfo = [.requestModifier(modifier)]
+        if let size = size, size.width > 0, size.height > 0 {
+            // LINIA2 (1028, feedFast2): картинка в ленте — сразу в размер на экране, декод в фоне;
+            // оригинал остаётся в кэше (просмотр на весь экран).
+            options += [.processor(DownsamplingImageProcessor(size: size)), .scaleFactor(UIScreen.main.scale),
+                        .backgroundDecode, .cacheOriginalImage]
+        }
+        KingfisherManager.shared.retrieveImage(with: url!.downloadURL, options: options, completionHandler: { result in
             switch result {
             case .success(let value):
                 try? p.resolve(result: value.image)
