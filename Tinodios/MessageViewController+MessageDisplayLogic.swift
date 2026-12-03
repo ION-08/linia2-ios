@@ -481,6 +481,7 @@ extension MessageViewController {
         let follow = scroll && (atBottom || mineInserted)
         let appendOnly = !diff.inserted.isEmpty && diff.removed.isEmpty &&
             (diff.inserted.min() ?? 0) >= newData.count - diff.inserted.count
+        Linia2FeedFast.note("disp:old=\(oldData.count),new=\(newData.count),ins=\(diff.inserted.count),rm=\(diff.removed.count),scroll=\(scroll ? 1 : 0),bottom=\(atBottom ? 1 : 0),off=\(Int(cv.contentOffset.y))")
 
         // Страховка: разница не сходится (дубли seq?) — перезагрузка вместо исключения UICollectionView.
         let consistent = oldData.count - diff.removed.count + diff.inserted.count == newData.count &&
@@ -558,6 +559,7 @@ extension MessageViewController {
                 p.append("lfull=\(s.full) lpart=\(s.partial) meas=\(s.measured) reuse=\(s.reused)")
             }
         }
+        p.append("ev=" + Linia2FeedFast.events.joined(separator: ";"))
         p.append("seqs=" + seqs.map(String.init).joined(separator: ","))
         return p.joined(separator: " ")
     }

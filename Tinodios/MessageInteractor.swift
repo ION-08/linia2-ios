@@ -600,6 +600,7 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
                 result = l2Reuse(page.compactMap { $0 as? StoredMessage }.reversed(), known)
             }
         }
+        Linia2FeedFast.note("load:full=\(full ? 1 : 0),synced=\(synced.count),max=\(synced.last?.seqId ?? -1),res=\(result?.count ?? -1),pages=\(self.pagesToLoad)")
         if let r = result {
             self.messages = r
             if r.count > self.pagesToLoad * perPage {
@@ -671,6 +672,7 @@ class MessageInteractor: DefaultComTopic.Listener, MessageBusinessLogic, Message
         }
 
         let firstSeqId = self.messages.first?.seqId ?? Int.max
+        if l2Fast { Linia2FeedFast.note("prev:first=\(firstSeqId),n=\(self.messages.count),pages=\(self.pagesToLoad)") }
         if firstSeqId <= 1 {
             self.presenter?.endRefresh()
             return

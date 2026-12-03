@@ -353,6 +353,17 @@ enum Linia2FeedFast {
     /// Только под -l2-uitest: состояние ленты открытого чата (MessageViewController.l2FeedDiag).
     static var probe: (() -> String)?
 
+    /// Только под -l2-uitest: последние события ленты (для разбора падений автотестов).
+    private(set) static var events: [String] = []
+    static func note(_ s: @autoclosure @escaping () -> String) {
+        guard Linia2TestHook.enabled else { return }
+        let text = s()
+        DispatchQueue.main.async {
+            events.append(text)
+            if events.count > 24 { events.removeFirst(events.count - 24) }
+        }
+    }
+
     /// Окно связи пачки событий ленты (мс): первое событие — сразу, следующие в пределах окна — одним проходом.
     static let coalesceMs = 50
 }
