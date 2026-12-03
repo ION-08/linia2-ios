@@ -1470,6 +1470,7 @@ extension MessageViewController: ForwardToDelegate {
 
 extension MessageViewController: UICollectionViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        Linia2ScrollHitch.shared.didScroll(scrollView, "feed")   // LINIA2 (1027): hitch прокрутки ленты
         let isHidden = scrollView.contentOffset.y + scrollView.frame.size.height + 40 >= scrollView.contentSize.height
         if self.goToLatestButton.isHidden != isHidden {
             UIView.transition(with: self.goToLatestButton, duration: 0.4, options: .transitionCrossDissolve, animations: {

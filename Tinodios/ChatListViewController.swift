@@ -150,6 +150,11 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         navigationController?.setNavigationBarHidden(true, animated: animated)
     }
 
+    /// LINIA2 (1027): hitch прокрутки списка (только палец/инерция).
+    override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        Linia2ScrollHitch.shared.didScroll(scrollView, "list")
+    }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         navigationController?.setNavigationBarHidden(false, animated: animated)

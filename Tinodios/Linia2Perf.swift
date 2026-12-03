@@ -16,7 +16,7 @@
 //  (контракт «Скорость» в /opt/linia2/CONTRACTS.md). Админка → «Скорость» (auth/admin_perf.py).
 //  os_signpost (Instruments, XCTOSSignpostMetric): подсистема info.codix.liniya2, категория perf —
 //  интервалы launch, chatlist, chat-open, scroll-feed, scroll-list. MetricKit: mxSignpost «chat-open» (signpostMetrics → so_chat_*),
-//  extendLaunchMeasurement «chatlist» (iOS 16+, launch_ext_*). Рекомендации — /opt/linia2/docs/perf-research.md, раздел 4.
+//  Рекомендации — /opt/linia2/docs/perf-research.md, раздел 4.
 //
 
 import Darwin
@@ -47,7 +47,6 @@ enum Linia2Perf {
     private static var launchState: OSSignpostIntervalState?
     private static var listState: OSSignpostIntervalState?
     private static var listLogged = false
-    private static var extended = false
     /// MetricKit: свои интервалы (signpostMetrics в MXMetricPayload) — «chat-open».
     private static let mxLog = MXMetricManager.makeLogHandle(category: "perf")
     private static var mxOpenID: OSSignpostID?
@@ -78,8 +77,6 @@ enum Linia2Perf {
         guard coldForeground else { return }
         launchState = signposter.beginInterval("launch")
         listState = signposter.beginInterval("chatlist")
-        // MetricKit: «расширенный запуск» до отрисованного списка (iOS 16+, histogrammedExtendedLaunch).
-        if #available(iOS 16.0, *) { extended = (try? MXMetricManager.extendLaunchMeasurement(forTaskID: MXLaunchTaskID("chatlist"))) != nil }
         // Второй тик таймера кадров — первый кадр уже на экране (запас ~1 кадр).
         Linia2OneFrame.after(ticks: 2) {
             let ms = Int(Date().timeIntervalSince(origin) * 1000)
@@ -98,10 +95,6 @@ enum Linia2Perf {
         Linia2OneFrame.after(ticks: 1) {
             let ms = Int(Date().timeIntervalSince(origin) * 1000)
             if let s = listState { signposter.endInterval("chatlist", s); listState = nil }
-            if #available(iOS 16.0, *), extended {
-                extended = false
-                try? MXMetricManager.finishExtendedLaunchMeasurement(forTaskID: MXLaunchTaskID("chatlist"))
-            }
             // Больше 60 с — список показан не при запуске (например, после входа) — не в статистику запуска.
             guard ms < 60_000 else { return }
             Linia2LaunchLog.shared.step("chatlist-ms", ["v": ms, "n": n, "pw": prewarmed ? 1 : 0])
@@ -158,11 +151,6 @@ enum Linia2Perf {
 
     /// Уход в фон / завершение: итог сеанса в журнал (сервер берёт последний perf-session запуска).
     static func flushSession() {
-        // Список так и не показан (не вошли) — закрыть «расширенный запуск» MetricKit.
-        if #available(iOS 16.0, *), extended {
-            extended = false
-            try? MXMetricManager.finishExtendedLaunchMeasurement(forTaskID: MXLaunchTaskID("chatlist"))
-        }
         guard enabled else { return }
         let h = Linia2ScrollHitch.shared
         h.sampleMemory()
@@ -320,16 +308,20 @@ final class Linia2ScrollHitch: NSObject {
     private var lastTs: CFTimeInterval = 0
     private var lastActive: CFTimeInterval = 0
     private var interval: OSSignpostIntervalState?
-    private static var obsKey = 0
+    private var enabledCache: [ObjectIdentifier: Bool] = [:]
 
-    /// Следить за прокруткой (наблюдение живёт, пока жив scroll view).
+    /// Включить замер для этого scroll view (флаг читается один раз — при открытии экрана).
+    /// LINIA2 (1027, прогон 47045249872): без KVO на contentOffset — наблюдатель KVO подменял класс ленты
+    /// (NSKVONotifying_UICollectionView), снимки XCUITest экрана чата стали в 2–3 раза медленнее.
     func track(_ sv: UIScrollView, _ kind: String) {
-        guard Linia2Perf.enabled, objc_getAssociatedObject(sv, &Self.obsKey) == nil else { return }
-        let o = sv.observe(\.contentOffset, options: []) { [weak self] sv, _ in
-            guard sv.isTracking || sv.isDecelerating else { return }   // только прокрутка пользователем
-            self?.active(kind)
-        }
-        objc_setAssociatedObject(sv, &Self.obsKey, o, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        enabledCache[ObjectIdentifier(sv)] = Linia2Perf.enabled
+    }
+
+    /// scrollViewDidScroll ленты / списка: только прокрутка пользователем (палец или инерция), не во время звонка.
+    func didScroll(_ sv: UIScrollView, _ kind: String) {
+        guard sv.isTracking || sv.isDecelerating, enabledCache[ObjectIdentifier(sv)] == true else { return }
+        if let c = Linia2CallCenter.shared.active, !c.closed { return }
+        active(kind)
     }
 
     private func active(_ k: String) {

@@ -254,7 +254,7 @@ jobs:
           elif [ "${{ inputs.launch_only }}" = "true" ]; then
             SEL="-only-testing:TinodiosUITests/Linia2LaunchTests/test9_ColdStartUnderNetworkPathStorm -only-testing:TinodiosUITests/Linia2LaunchTests/test1_ColdStartWithUnreadBotMessages -only-testing:TinodiosUITests/Linia2LaunchTests/test6_StartWithServerUnreachable -only-testing:TinodiosUITests/Linia2LaunchTests/testZ_WebSocketBlockedFallsBackToLongPoll"
           else
-            SEL="-only-testing:TinodiosUITests -skip-testing:TinodiosUITests/Linia2CallTests -skip-testing:TinodiosUITests/Linia2CallPeerTests -skip-testing:TinodiosUITests/Linia2DesignShots -skip-testing:TinodiosUITests/Linia2LaunchTests -skip-testing:TinodiosUITests/Linia2PanicTests -skip-testing:TinodiosUITests/Linia2GuestLinkCallTests"
+            SEL="-only-testing:TinodiosUITests -skip-testing:TinodiosUITests/Linia2CallTests -skip-testing:TinodiosUITests/Linia2CallPeerTests -skip-testing:TinodiosUITests/Linia2DesignShots -skip-testing:TinodiosUITests/Linia2LaunchTests -skip-testing:TinodiosUITests/Linia2PanicTests -skip-testing:TinodiosUITests/Linia2GuestLinkCallTests -skip-testing:TinodiosUITests/TinodiosUITestsPerf"
           fi
           xcodebuild test \
             -workspace Tinodios.xcworkspace -scheme Tinodios -configuration Release \
