@@ -89,12 +89,18 @@ extension MessageView {
             // LINIA2 (feedFast): прокрутка ленты — с любого места (зазоры между пузырями, поля, пустое место
             // короткой ленты), как в Telegram; раньше протяжка мимо ячейки не листала ленту.
             let ok = super.gestureRecognizerShouldBegin(gesture)
-            Linia2FeedFast.note("pan:y=\(Int(gesture.location(in: self).y)),cell=\(indexPathForItem(at: gesture.location(in: self))?.item ?? -1),ok=\(ok ? 1 : 0),off=\(Int(contentOffset.y))")
+            let y = Int(gesture.location(in: self).y)
+            let cell = self.indexPathForItem(at: gesture.location(in: self))?.item ?? -1
+            let off = Int(self.contentOffset.y)
+            Linia2FeedFast.note("pan:y=\(y),cell=\(cell),ok=\(ok ? 1 : 0),off=\(off)")
             return ok
         }
         let ip = indexPathForItem(at: gesture.location(in: self))
         if gesture === panGestureRecognizer {
-            Linia2FeedFast.note("pan:y=\(Int(gesture.location(in: self).y)),cell=\(ip?.item ?? -1),off=\(Int(contentOffset.y))")
+            let y = Int(gesture.location(in: self).y)
+            let off = Int(self.contentOffset.y)
+            let cell = ip?.item ?? -1
+            Linia2FeedFast.note("pan:y=\(y),cell=\(cell),off=\(off)")
         }
         return ip != nil
     }
