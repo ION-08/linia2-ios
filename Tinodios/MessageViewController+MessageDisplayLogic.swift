@@ -118,6 +118,7 @@ extension MessageViewController: MessageDisplayLogic {
 
         // Both empty: no change.
         guard !oldData.isEmpty || !newData.isEmpty else { return }
+        if !newData.isEmpty { Linia2Perf.chatMessagesShown(newData.count) }   // LINIA2 (1027): chat-open-ms
 
         self.messageSeqIdIndex = newData.enumerated().reduce([Int: Int]()) { (dict, item) -> [Int: Int] in
             var dict = dict

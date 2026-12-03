@@ -34,6 +34,8 @@ class Linia2CallTestBase: XCTestCase {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-l2-uitest"]
+        // Диагностика (uitest.yml, perf_ab): замеры скорости в приложении выключены — сравнить с включёнными.
+        if env["L2_PERF_OFF"] == "1" { app.launchArguments += ["-l2-feature-off=perfMetrics"] }
         XCUIDevice.shared.orientation = .portrait
         addUIInterruptionMonitor(withDescription: "Системные запросы") { alert in
             let full = alert.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Full Access' OR label CONTAINS[c] 'полный доступ' OR label CONTAINS[c] 'All Photos' OR label CONTAINS[c] 'всем фото'")).firstMatch

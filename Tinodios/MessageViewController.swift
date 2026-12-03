@@ -487,6 +487,7 @@ class MessageViewController: UIViewController {
         }
 
         self.collectionView.dataSource = self
+        Linia2ScrollHitch.shared.track(collectionView, "feed")   // LINIA2 (1027): hitch прокрутки ленты
         sendMessageBar.delegate = self
         forwardMessageBar.delegate = self
         // L2_UI1129: «Вставить» картинку/видео/файл из буфера → предпросмотр с «Назад» / «Отправить».
@@ -1469,6 +1470,7 @@ extension MessageViewController: ForwardToDelegate {
 
 extension MessageViewController: UICollectionViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        Linia2ScrollHitch.shared.didScroll(scrollView, "feed")   // LINIA2 (1027): hitch прокрутки ленты
         let isHidden = scrollView.contentOffset.y + scrollView.frame.size.height + 40 >= scrollView.contentSize.height
         if self.goToLatestButton.isHidden != isHidden {
             UIView.transition(with: self.goToLatestButton, duration: 0.4, options: .transitionCrossDissolve, animations: {

@@ -1,0 +1,16 @@
+{
+  "_comment": "База — худшее из прогонов 47028873174 (1026, «до») и 47034444942 (1027, «после»), iPhone SE 3, симулятор GitHub macos-15. Порог = max(base × _factor, base + floor). chat_open_first_wall_ms не проверяется (зависит от сервера).",
+  "_factor": 1.5,
+  "launch_wall_ms": {"base": 14152, "floor": 3000},
+  "launch_ff_ms": {"base": 3505, "floor": 1000},
+  "launch_ui_ms": {"base": 774, "floor": 300},
+  "chatlist_ms": {"base": 1042, "floor": 500},
+  "list_swipe_ms": {"base": 3527, "floor": 1000},
+  "list_hitch_mss": {"base": 95.1, "floor": 50},
+  "chat_open_wall_ms": {"base": 2667, "floor": 1000},
+  "chat_open_ms": {"base": 291.5, "floor": 200},
+  "feed_older_swipe_ms": {"base": 1574, "floor": 800},
+  "feed_swipe_ms": {"base": 2472, "floor": 1000},
+  "feed_hitch_mss": {"base": 440.5, "floor": 100},
+  "mem_peak_mb": {"base": 173, "floor": 100}
+}
