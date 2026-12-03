@@ -331,8 +331,8 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
 }
 
 // MARK: - LINIA2 (1027): features.feedFast
-//  Линия 2.0 (сборка 1027): плавная лента сообщений — features.feedFast (по умолчанию включено,
-//  выключается с сервера: app-config.json → features.feedFast = false; в автотестах -l2-feature-off=feedFast).
+//  Линия 2.0 (сборка 1027): плавная лента сообщений — features.feedFast (в 1027 по умолчанию выключено,
+//  включается с сервера: app-config.json → features.feedFast = true; в автотестах -l2-feature-on=feedFast).
 //
 //  Что делает флаг (при false — прежнее поведение 1:1):
 //   1) кэш размеров пузыря по объекту сообщения + ширине, Dynamic Type, статусу (MessageViewController.l2ContainerSize);
@@ -345,7 +345,9 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
 
 enum Linia2FeedFast {
     /// Флаг читается при открытии чата (в течение жизни экрана не меняется).
-    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: true) }
+    /// 1027: по умолчанию выключено (в полном прогоне UI-тестов короткая лента не листалась протяжкой к старым);
+    /// включается с сервера features.feedFast = true, в автотестах -l2-feature-on=feedFast.
+    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: false) }
 
     static let signposter = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "linia2", category: "feed")
 
