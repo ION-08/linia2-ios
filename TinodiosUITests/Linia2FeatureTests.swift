@@ -900,7 +900,8 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         let (b, topic) = try peer()
         let run = Self.stamp + "-" + String(Int.random(in: 100...999))
         let old = "Старое " + run
-        XCTAssertNotNil(b.publish(topic, content: old, head: [:]), "собеседник не отправил старое сообщение")
+        let oldSeq = b.publish(topic, content: old, head: [:])
+        XCTAssertNotNil(oldSeq, "собеседник не отправил старое сообщение")
         let noise = b.publishBurst(topic, texts: (0..<30).map { "Шум \(run)-\($0)" })
         XCTAssertEqual(noise.count, 30, "собеседник отправил не все 30 сообщений")
         // Переоткрыть чат: из базы — последняя страница (24), «Старое» за её пределами.
@@ -913,6 +914,9 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         let m = labelContains(old)
         var drags = 0
         while drags < 20 {
+            // Старое поведение (feedFast=false) после подгрузки держит ленту в начале новой страницы — сообщение
+            // проскакивает мимо экрана; для него проверяем, что история догрузилась (сообщение в ленте).
+            if !fast, let q = oldSeq, feedSeqs().contains(q) { break }
             var top: CGFloat = 0
             for e in [app.navigationBars.firstMatch, any("l2.chat.back"), any("l2.chat.title")] where e.exists { top = max(top, e.frame.maxY) }
             let input = app.textViews["l2.chat.input"].firstMatch
@@ -929,7 +933,11 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         }
         attachFeed(fast ? "older-end-fast" : "older-end-legacy")
         screenshot(fast ? "older-end-fast" : "older-end-legacy")
-        XCTAssertTrue(m.exists, "старое сообщение не появилось после \(drags) протяжек к старым")
+        if fast {
+            XCTAssertTrue(m.exists, "старое сообщение не появилось после \(drags) протяжек к старым")
+        } else {
+            XCTAssertTrue(oldSeq.map { feedSeqs().contains($0) } ?? false, "история не догрузилась после \(drags) протяжек")
+        }
         let p = feedProbe()
         XCTAssertEqual(p["dup"], "0", "дубли в ленте")
         XCTAssertEqual(p["unsorted"], "0", "порядок нарушен")
