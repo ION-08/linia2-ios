@@ -289,6 +289,10 @@ class MessageViewController: UIViewController {
 
     // LINIA2 (1027, features.feedFast): плавная лента (см. MessageViewController+MessageDisplayLogic.swift, «feedFast»).
     lazy var l2FeedFast: Bool = Linia2FeedFast.enabled
+    /// LINIA2 (1028, features.feedFast2): автоподгрузка истории за ~3 экрана до верха (вместе с feedFast).
+    lazy var l2FeedFast2: Bool = l2FeedFast && Linia2Config.shared.feature("feedFast2", default: true)
+    var l2AutoLoadAt = Date.distantPast
+    var l2AutoLoadFirstSeq = 0
     /// Тема, в которой отформатирован текст сообщений (cachedContent хранит цвета).
     var l2ContentStyle: UIUserInterfaceStyle = .unspecified
     /// Эпоха раскладки: тема / Dynamic Type / поворот — все ячейки пересчитываются.
@@ -1520,12 +1524,28 @@ extension MessageViewController: ForwardToDelegate {
 
 extension MessageViewController: UICollectionViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if l2FeedFast2 { l2MaybeAutoLoadOlder(scrollView) }
         let isHidden = scrollView.contentOffset.y + scrollView.frame.size.height + 40 >= scrollView.contentSize.height
         if self.goToLatestButton.isHidden != isHidden {
             UIView.transition(with: self.goToLatestButton, duration: 0.4, options: .transitionCrossDissolve, animations: {
                 self.goToLatestButton.isHidden = isHidden
             }, completion: nil)
         }
+    }
+
+    /// feedFast2: до верха ленты меньше ~3 экранов — подгрузить старые заранее (как Telegram), без «потяни».
+    /// Защита от повторов: не чаще раза в секунду; та же первая seq без результата — не раньше чем через 5 с.
+    func l2MaybeAutoLoadOlder(_ sv: UIScrollView) {
+        guard sv.isDragging || sv.isDecelerating, sv.frame.height > 0,
+              sv.contentOffset.y < sv.frame.height * 3,
+              let first = messages.first?.seqId, first > 1, first < 2_000_000_000 else { return }
+        let now = Date()
+        guard now.timeIntervalSince(l2AutoLoadAt) > 1 else { return }
+        if first == l2AutoLoadFirstSeq && now.timeIntervalSince(l2AutoLoadAt) < 5 { return }
+        l2AutoLoadAt = now
+        l2AutoLoadFirstSeq = first
+        Linia2FeedFast.note("auto:first=\(first),off=\(Int(sv.contentOffset.y))")
+        interactor?.loadPreviousPage()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
