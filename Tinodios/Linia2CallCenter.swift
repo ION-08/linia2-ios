@@ -840,7 +840,7 @@ enum Linia2CallFlags {
 
 enum Linia2PiPVideo {
     /// Флаг удалённого конфига: false — PiP и камера в фоне как в 1026.
-    static var enabled: Bool { Linia2Config.shared.feature("callPipVideo", default: true) }
+    static var enabled: Bool { Linia2Config.shared.feature("callPipVideo", default: false) }
 }
 
 /// RTCVideoRenderer → AVSampleBufferDisplayLayer. Кадры приходят на потоке WebRTC, в слой — на главном.
