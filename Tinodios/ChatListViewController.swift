@@ -93,6 +93,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
         // Do any additional setup after loading the view, typically from a nib.
         setup()
         linia2Setup()
+        Linia2ScrollHitch.shared.track(tableView, "list")   // LINIA2 (1027): hitch прокрутки списка
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(self.appGoingInactive),
@@ -169,6 +170,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
             linia2ChatsLogged = true
             Linia2LaunchLog.shared.step("chatlist", ["n": topics.count, "arch": archivedTopics?.count ?? 0])
         }
+        Linia2Perf.chatListShown(topics.count)   // LINIA2 (1027): «список чатов отрисован» (chatlist-ms)
         if Linia2TestProbe.listMs < 0, !topics.isEmpty {
             Linia2TestProbe.listMs = Int(Date().timeIntervalSince(AppDelegate.launchedAt) * 1000)
         }
@@ -221,6 +223,7 @@ extension ChatListViewController {
         let t = self.topics[indexPath.row]
         Linia2ChatList.openTopic = t.name
         Linia2ChatList.clearMarkIfNeeded(t)
+        Linia2Perf.chatOpenBegin()   // LINIA2 (1027): «открыл чат → сообщения видны» (chat-open-ms)
         self.performSegue(withIdentifier: "Chats2Messages", sender: t.name)
     }
 }

@@ -487,6 +487,7 @@ class MessageViewController: UIViewController {
         }
 
         self.collectionView.dataSource = self
+        Linia2ScrollHitch.shared.track(collectionView, "feed")   // LINIA2 (1027): hitch прокрутки ленты
         sendMessageBar.delegate = self
         forwardMessageBar.delegate = self
         // L2_UI1129: «Вставить» картинку/видео/файл из буфера → предпросмотр с «Назад» / «Отправить».
