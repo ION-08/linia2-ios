@@ -711,3 +711,87 @@ final class Linia2GuestLinkCallTests: Linia2CallTestBase {
         if !forceSwitch { XCTAssertEqual(callHook("end")["wsw"] ?? -1, 0, "\(what): лишний переход на WKWebView при соединённом нативном") }
     }
 }
+
+// MARK: - LINIA2 (1027): картинка-в-картинке видеозвонка (features.callPipVideo)
+//
+// Баг 1026: при сворачивании видеозвонка окно PiP чёрное. Видеозвонок веб-собеседнику (call-peer.mjs, доп. звонки,
+// фальшивая камера Chrome) → «Домой» → PiP должен запуститься и получать кадры собеседника → вернуться: звонок идёт,
+// кадры собеседника продолжают приходить. Состояние — тестовый крючок экрана звонка «l2.call.pip» (только -l2-uitest):
+// pips — запусков PiP, pipf — кадров, положенных в окно PiP, rvf — всего кадров собеседника, n — окно PiP создано.
+// Имя на «Z» — идёт после TinodiosUITestsZCallSig (веб-собеседник уже в режиме доп. звонков).
+final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
+    private var peerName: String { env["L2_PEER_NAME"] ?? "Собеседник CI" }
+
+    override class func setUp() {
+        super.setUp()
+        UserDefaults.standard.removeObject(forKey: "l2.calltests.login")
+    }
+
+    private func pipState() -> [String: Int] {
+        let e = any("l2.call.pip")
+        guard e.waitForExistence(timeout: 5), let v = e.value as? String else { return [:] }
+        var out: [String: Int] = [:]
+        for part in v.split(separator: " ") {
+            let kv = part.split(separator: "=")
+            if kv.count == 2, let n = Int(kv[1]) { out[String(kv[0])] = n }
+        }
+        return out
+    }
+
+    private func waitPip(_ what: String, timeout: TimeInterval, _ cond: ([String: Int]) -> Bool) -> [String: Int] {
+        let end = Date().addingTimeInterval(timeout)
+        var s = pipState()
+        while !cond(s) && Date() < end { sleep(1); s = pipState() }
+        note("pip \(what): \(s.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " "))")
+        return s
+    }
+
+    private func returnToCall() {
+        app.activate()
+        if app.staticTexts["Введите PIN-код"].waitForExistence(timeout: 3) { enterPin() }
+        if !any("l2.call.state").waitForExistence(timeout: 5) {
+            let banner = any("l2.call.banner")
+            if banner.exists { banner.tap() }
+        }
+        wait(any("l2.call.state"), "экран звонка после возврата", timeout: 15)
+    }
+
+    func test1_VideoCallPiPOnHomeAndBack() throws {
+        guard env["L2_WEB_PEER"] == "1" else { throw XCTSkip("веб-собеседник не запущен (L2_WEB_PEER != 1)") }
+        app.launchArguments += ["-l2-feature-on=callPipVideo"]
+        ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
+        openChat(with: peerName)
+        startCall(video: true)
+        let state = any("l2.call.state")
+        let talking = NSPredicate(format: "label BEGINSWITH 'Разговор' OR label BEGINSWITH 'Идёт звонок' OR label BEGINSWITH 'Плохая связь' OR label BEGINSWITH 'У собеседника'")
+        expectation(for: talking, evaluatedWith: state)
+        waitForExpectations(timeout: 90)
+        // Видео собеседника пошло, окно PiP подготовлено.
+        let s0 = waitPip("до сворачивания", timeout: 30) { ($0["rvf"] ?? 0) > 10 && ($0["n"] ?? 0) == 1 }
+        XCTAssertEqual(s0["v2"], 1, "PiP v2 не включён (features.callPipVideo)")
+        XCTAssertEqual(s0["ok"], 1, "PiP не поддерживается на устройстве теста")
+        XCTAssertEqual(s0["n"], 1, "окно PiP не создано (видео собеседника не пришло?)")
+        XCTAssertGreaterThan(s0["rvf"] ?? 0, 10, "нет кадров видео собеседника до сворачивания")
+        screenshot("pip-before")
+
+        XCUIDevice.shared.press(.home)
+        sleep(8)
+        screenshot("pip-home")   // окно PiP на рабочем столе
+        XCTAssertNotEqual(app.state, .notRunning, "приложение закрылось в фоне (вылет)")
+
+        returnToCall()
+        let s1 = waitPip("после возврата", timeout: 10) { ($0["pips"] ?? 0) > (s0["pips"] ?? 0) && ($0["act"] ?? 1) == 0 }
+        XCTAssertGreaterThan(s1["pips"] ?? 0, s0["pips"] ?? 0, "PiP не запустился при сворачивании видеозвонка")
+        XCTAssertGreaterThan((s1["pipf"] ?? 0) - (s0["pipf"] ?? 0), 0, "в окне PiP не было ни одного кадра собеседника (чёрное окно)")
+        XCTAssertEqual(s1["act"], 0, "окно PiP не закрылось после возврата в приложение")
+        XCTAssertTrue(talking.evaluate(with: state), "звонок оборвался после сворачивания: \(state.label)")
+        // Видео собеседника продолжает идти.
+        let rvf1 = s1["rvf"] ?? 0
+        let s2 = waitPip("видео идёт", timeout: 10) { ($0["rvf"] ?? 0) > rvf1 + 10 }
+        XCTAssertGreaterThan(s2["rvf"] ?? 0, rvf1 + 10, "после возврата нет новых кадров собеседника")
+        screenshot("pip-back")
+        any("l2.call.hangup").tap()
+        sleep(3)
+        XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+}
