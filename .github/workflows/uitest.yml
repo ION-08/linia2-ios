@@ -28,6 +28,10 @@ on:
         description: "Модель симулятора для ручного запуска (напр. iPhone-SE-3rd-generation, iPhone-16-Pro-Max); пусто — iPhone 16 Pro"
         type: string
         default: ""
+      perf_only:
+        description: "Только замер скорости и плавности (TinodiosUITestsPerf) на iPhone SE — машина bgfg"
+        type: boolean
+        default: false
       tests:
         description: "Только эти XCUITest (класс/метод через пробел, напр. TinodiosUITests/test25b_InputBarAboveKeyboard) + юнит-тесты, машина main"
         type: string
@@ -64,7 +68,7 @@ jobs:
       fail-fast: false
       matrix:
         # guest_only — только e2e-часть и только шаг «гость по ссылке → iOS».
-        include: ${{ fromJSON((inputs.launch_only || inputs.tests != '') && '[{"device":"pro","idx":1,"suite":"main"}]' || inputs.guest_only && '[{"device":"pro","idx":2,"suite":"e2e"}]' || '[{"device":"pro","idx":1,"suite":"main"},{"device":"pro","idx":2,"suite":"e2e"},{"device":"se","idx":3,"suite":"bgfg"}]') }}
+        include: ${{ fromJSON(inputs.perf_only && '[{"device":"se","idx":3,"suite":"bgfg"}]' || (inputs.launch_only || inputs.tests != '') && '[{"device":"pro","idx":1,"suite":"main"}]' || inputs.guest_only && '[{"device":"pro","idx":2,"suite":"e2e"}]' || '[{"device":"pro","idx":1,"suite":"main"},{"device":"pro","idx":2,"suite":"e2e"},{"device":"se","idx":3,"suite":"bgfg"}]') }}
     env:
       API: https://v2.chat-linia.site/invite/api
     steps:
@@ -268,7 +272,7 @@ jobs:
       # Во время звонка с веб-собеседником — TinodiosUITestsZCallSig/test3 на основной машине.
       - name: Свернуть/развернуть 20 раз и шторм сети (iPhone SE)
         id: bgfg
-        if: ${{ (!cancelled()) && matrix.suite == 'bgfg' }}
+        if: ${{ (!cancelled()) && matrix.suite == 'bgfg' && !inputs.perf_only }}
         run: |
           set -o pipefail
           export TEST_RUNNER_L2_LOGIN="$L2_LOGIN" TEST_RUNNER_L2_PASSWORD="$L2_PASSWORD" TEST_RUNNER_L2_PEER_NAME="Собеседник CI"
@@ -284,6 +288,33 @@ jobs:
           P=$(grep -c "Test Case .* passed" "$RUNNER_TEMP/bgfg.log" || true)
           echo "### Свернуть/развернуть ×20 и шторм сети (iPhone SE): пройдено $P $(grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/bgfg.log" && echo ✅ || echo ❌)" >> "$GITHUB_STEP_SUMMARY"
           grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/bgfg.log"
+
+      # 1027 (п. 5.6 владельца): скорость и плавность на iPhone SE — после «свернуть/развернуть» (данные — свои, не мешают им).
+      # Холодный запуск, длинный чат (300 сообщений с картинками), список 100 чатов. Хуже порога ci/perf-baseline.json
+      # в 1,5 раза → шаг падает → TestFlight не запускается. Числа — в Summary прогона.
+      - name: Данные для замера скорости (300 сообщений с картинками, 100 чатов)
+        if: ${{ (!cancelled()) && matrix.suite == 'bgfg' }}
+        run: node ci/seed-perf.mjs
+
+      - name: Скорость и плавность (iPhone SE)
+        id: perf
+        if: ${{ (!cancelled()) && matrix.suite == 'bgfg' }}
+        run: |
+          set -o pipefail
+          export TEST_RUNNER_L2_LOGIN="$L2_LOGIN" TEST_RUNNER_L2_PASSWORD="$L2_PASSWORD"
+          xcodebuild test \
+            -workspace Tinodios.xcworkspace -scheme Tinodios -configuration Release \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -only-testing:TinodiosUITests/TinodiosUITestsPerf \
+            -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -resultBundlePath "$RUNNER_TEMP/perf.xcresult" ENABLE_TESTABILITY=YES \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            2>&1 | tee "$RUNNER_TEMP/perf.log" | grep -E 'error:|L2-PERF|measured \[|Test Case .* (passed|failed|skipped)|\*\* TEST' || true
+          mkdir -p "$RUNNER_TEMP/out"; cp "$RUNNER_TEMP/perf.log" "$RUNNER_TEMP/out/" || true
+          xcrun xcresulttool get test-results metrics --path "$RUNNER_TEMP/perf.xcresult" > "$RUNNER_TEMP/out/perf-metrics.json" 2>/dev/null || true
+          RC=0; python3 ci/perf-check.py "$RUNNER_TEMP/perf.log" ci/perf-baseline.json >> "$GITHUB_STEP_SUMMARY" || RC=$?
+          grep -q '\*\* TEST SUCCEEDED \*\*' "$RUNNER_TEMP/perf.log" || { echo "::error::тест скорости упал"; RC=1; }
+          exit $RC
 
       # Запуск при новых сообщениях (вылет сборки 1005): холодный старт, нажатие на уведомление, фон короткий/длинный.
       # Тест кладёт payload в $L2_PUSH_DIR/<имя>.apns, фоновый цикл ниже делает `simctl push` и отвечает <имя>.apns.sent.
@@ -482,7 +513,7 @@ jobs:
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/out/shots" "$RUNNER_TEMP/out/failures" "$RUNNER_TEMP/out/crashes"
-          for r in unit ui launch calls peer panic guestios; do
+          for r in unit ui launch calls peer panic guestios bgfg perf; do
             X="$RUNNER_TEMP/$r.xcresult"; [ -d "$X" ] || continue
             xcrun xcresulttool get test-results tests --path "$X" > "$RUNNER_TEMP/out/$r-tests.json" 2>/dev/null || true
             xcrun xcresulttool export attachments --path "$X" --output-path "$RUNNER_TEMP/out/failures/$r" --only-failures >/dev/null 2>&1 || true
