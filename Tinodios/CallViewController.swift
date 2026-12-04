@@ -2573,7 +2573,8 @@ class CallViewController: UIViewController {
     private func linia2SendInvite() {
             // Автотест next30: «486 busy here» на приглашение (встречного входящего нет) — экран не должен висеть.
             if Linia2TestHook.inviteBusy {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.l2InviteFailed(code: 486, err: nil) }
+                // 6 с — чтобы автотест успел увидеть экран звонка (разрешение микрофона и т. п.) до «занят».
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.l2InviteFailed(code: 486, err: nil) }
                 return
             }
             // Send out a call invitation to the peer.

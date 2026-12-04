@@ -1614,7 +1614,7 @@ final class TinodiosUITestsZCallSig: Linia2CallTestBase {
         app.launchArguments += ["-l2-test-invite-busy"]
         let state = startCall("invite-busy")
         expectation(for: NSPredicate(format: "label BEGINSWITH 'Собеседник сейчас занят'"), evaluatedWith: state)
-        waitForExpectations(timeout: 15)
+        waitForExpectations(timeout: 25)
         screenshot("invite-busy")
         let end = Date().addingTimeInterval(10)
         while any("l2.call.hangup").exists && Date() < end { usleep(300_000) }
