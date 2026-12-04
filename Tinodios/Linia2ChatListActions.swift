@@ -557,7 +557,7 @@ extension UIViewController {
 //  LINIA2 (next30, features.archiveRowTG): как в Telegram — по умолчанию свёрнута, раскрывается потягиванием списка вниз,
 //  прячется прокруткой/смахиванием вверх и свайпом влево → «Скрыть» (Linia2ChatListController, «Архив как в Telegram»).
 
-final class L2ArchiveRow: UIView, UIGestureRecognizerDelegate {
+final class L2ArchiveRow: UIView {
     /// Нажатие на строку — открыть архив; «Скрыть» (свайп влево) — свернуть строку.
     var onOpen: (() -> Void)?
     var onHide: (() -> Void)?
@@ -663,8 +663,7 @@ final class L2ArchiveRow: UIView, UIGestureRecognizerDelegate {
             hideButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
         pan.addTarget(self, action: #selector(onPan(_:)))
-        pan.delegate = self
-        addGestureRecognizer(pan)
+        addGestureRecognizer(pan)   // начать ли — UIView.gestureRecognizerShouldBegin (ниже)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -680,8 +679,8 @@ final class L2ArchiveRow: UIView, UIGestureRecognizerDelegate {
 
     // MARK: свайп влево — «Скрыть»
 
-    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        guard g === pan else { return true }
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === pan else { return super.gestureRecognizerShouldBegin(g) }
         let v = pan.velocity(in: self)
         return hideEnabled && abs(v.x) > abs(v.y) * 1.2 && (v.x < 0 || slide != 0)
     }
