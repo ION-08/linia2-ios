@@ -365,14 +365,21 @@ class Linia2CallTestBase: XCTestCase {
 
     /// next30 (баг 1029, call_diag 04.12): после «media-ok» за время разговора — ни одного offer-req и ни одного
     /// пересогласования (наш offer / новый offer собеседника = ICE restart). Счётчики coreq/creneg — l2.test.state.
-    func assertNoMidCallRenego(_ what: String) {
+    /// Также offer-resent (cresent), ice-restart (crestart), переподключение (crec). renego=false — без creneg (видео).
+    func assertNoMidCallRenego(_ what: String, renego: Bool = true) {
         let h = callHook(what)
-        guard let req = h["coreq"], let neg = h["creneg"] else {
-            XCTFail("\(what): нет счётчиков coreq/creneg в l2.test.state"); return
+        Self.checkNoMidCallRenego(h, what, renego: renego)
+    }
+
+    static func checkNoMidCallRenego(_ h: [String: Int], _ what: String, renego: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let keys = ["coreq": "offer-req после соединения", "cresent": "offer-resent после соединения",
+                    "crestart": "ICE restart посреди разговора", "crec": "переподключение посреди разговора"]
+            .merging(renego ? ["creneg": "пересогласование посреди разговора"] : [:]) { a, _ in a }
+        print("L2-RENEGO \(what): " + keys.keys.sorted().map { "\($0)=\(h[$0].map(String.init) ?? "нет")" }.joined(separator: " "))
+        for (k, text) in keys.sorted(by: { $0.key < $1.key }) {
+            guard let v = h[k] else { XCTFail("\(what): нет счётчика \(k) в l2.test.state", file: file, line: line); continue }
+            XCTAssertEqual(v, 0, "\(what): \(text) (\(k)=\(v))", file: file, line: line)
         }
-        print("L2-RENEGO \(what): coreq=\(req) creneg=\(neg)")
-        XCTAssertEqual(req, 0, "\(what): offer-req после соединения (\(req))")
-        XCTAssertEqual(neg, 0, "\(what): пересогласование/ICE restart посреди разговора (\(neg))")
     }
 
     func assertCallClosed(_ what: String, timeout: TimeInterval) {
@@ -794,6 +801,11 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         else { note("PiP не поддерживается на этом устройстве (симулятор) — проверка окна PiP пропущена") }
         XCTAssertGreaterThan(s0["rvf"] ?? 0, 10, "нет кадров видео собеседника до сворачивания")
         screenshot("pip-before")
+        // next30: 30 с разговора без offer-req / offer-resent / ICE restart / переподключения.
+        let talkEnd = Date().addingTimeInterval(35)
+        while (connectedSeconds() ?? 0) < 30 && Date() < talkEnd { sleep(1) }
+        XCTAssertGreaterThanOrEqual(connectedSeconds() ?? 0, 30, "видеозвонок: нет 30 с разговора (\(callStateLabel))")
+        assertNoMidCallRenego("iOS → веб (видео, PiP)", renego: false)
 
         XCUIDevice.shared.press(.home)
         sleep(8)

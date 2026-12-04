@@ -454,6 +454,9 @@ enum Linia2TestProbe {
     // (наш offer / применённый новый offer собеседника; без сбоев сети должно быть 0).
     static var callOfferReqAfterMedia = 0
     static var callRenegoAfterMedia = 0
+    static var callOfferResentAfterMedia = 0
+    static var callIceRestartAfterMedia = 0
+    static var callReconnectAfterMedia = 0
     // next30: встречных вызовов, принятых автоматически (callGlareMerge); приглашений, получивших 486.
     static var glareMerges = 0
     static var inviteBusy = 0

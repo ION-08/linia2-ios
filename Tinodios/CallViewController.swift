@@ -4471,7 +4471,6 @@ extension CallViewController {
         if callDirection == .incoming, let st = l2ConnectStart, !l2OfferReceived, l2OfferReqs < 4,
            Date().timeIntervalSince(st) >= Double(3 * (l2OfferReqs + 1)) {
             l2OfferReqs += 1
-            if l2MediaOK { Linia2TestProbe.callOfferReqAfterMedia += 1 }
             diag?.add(["type": "offer-req", "n": l2OfferReqs])
             topic?.videoCall(event: "linia2-offer-req", seq: callSeqId, payload: nil)
             l2SendSig(kind: "offer-req", id: Linia2CallSigLogic.newId("offer-req"), payload: .dict([:]), remember: false)
@@ -4642,7 +4641,6 @@ extension CallViewController {
         let txExpected = !isMuted && !isHeld && !micDenied
         if l2MediaFlow.sample(rx: rx, tx: tx, iceConnected: webRTCClient.iceIsConnected, txExpected: txExpected) {
             l2MediaOK = true
-            Linia2TestProbe.callOfferReqAfterMedia = 0
             Linia2TestProbe.callRenegoAfterMedia = 0
             diag?.add(["type": "media-ok", "rx": Int(rx), "tx": Int(tx),
                        "ms": l2ConnectStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1])

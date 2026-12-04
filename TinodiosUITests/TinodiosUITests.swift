@@ -1098,6 +1098,17 @@ final class TinodiosUITests: XCTestCase {
         waitForExpectations(timeout: 90)
         sleep(5)
         screenshot(tag + "-connected")
+        // next30: 30 с разговора — без offer-req / offer-resent / ICE restart / переподключения / пересогласования.
+        sleep(25)
+        let hook = any("l2.test.state")
+        var h: [String: Int] = [:]
+        if hook.waitForExistence(timeout: 5), let v = hook.value as? String {
+            for part in v.split(separator: " ") {
+                let kv = part.split(separator: "=")
+                if kv.count == 2, let n = Int(kv[1]) { h[String(kv[0])] = n }
+            }
+        }
+        Linia2CallTestBase.checkNoMidCallRenego(h, "iOS → веб (test00)", renego: true)
         XCTAssertTrue(any("l2.call.hangup").exists, "нет кнопки «Положить трубку»")
         XCTAssertTrue(any("l2.call.mic").exists, "нет кнопки микрофона")
         any("l2.call.mic").tap(); sleep(1); any("l2.call.mic").tap()
