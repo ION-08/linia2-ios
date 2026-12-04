@@ -84,25 +84,52 @@ class RichTextView: UITextView {
 
     // MARK: public methods
 
-    /// LINIA2 (next30): ссылка под точкой через UITextInput (не зависит от TextKit 1/2; getURLForTap на
-    /// iOS 17/18 для текста сообщения ссылку не находил). nil — точка не на ссылке.
+    /// LINIA2 (next30): ссылка под точкой. Кандидаты — атрибут .link (Drafty LN) и адреса в тексте (NSDataDetector);
+    /// попадание — по прямоугольникам символов ссылки (UITextInput и TextKit 1, с запасом под палец).
+    /// getURLForTap (TextKit 1, один глиф) на iOS 17/18 для текста сообщения ссылку не находил.
+    /// Диагностика последнего вызова — linia2LinkDiag (тестовый крючок).
+    private(set) static var linia2LinkDiag = "-"
     public func linia2LinkAt(_ location: CGPoint) -> URL? {
-        guard let text = attributedText, text.length > 0, let pos = closestPosition(to: location) else { return nil }
-        let base = offset(from: beginningOfDocument, to: pos)
-        for off in [base, base - 1] where off >= 0 && off < text.length {
-            guard let start = position(from: beginningOfDocument, offset: off),
-                  let end = position(from: start, offset: 1),
-                  let r = textRange(from: start, to: end) else { continue }
-            // Точка — на самом символе (с запасом под палец), а не в пустом месте строки.
-            let hit = selectionRects(for: r).contains { $0.rect.insetBy(dx: -4, dy: -4).contains(location) }
-            guard hit else { continue }
-            switch text.attribute(.link, at: off, effectiveRange: nil) {
-            case let u as URL: return u
-            case let u as NSURL: return u.absoluteURL
-            case let s as String: return URL(string: s)
-            default: continue
+        guard let text = attributedText, text.length > 0 else { RichTextView.linia2LinkDiag = "empty"; return nil }
+        let full = NSRange(location: 0, length: text.length)
+        var cands: [(NSRange, URL)] = []
+        var nAttr = 0
+        text.enumerateAttribute(.link, in: full) { v, r, _ in
+            let u: URL?
+            switch v {
+            case let x as URL: u = x
+            case let x as NSURL: u = x.absoluteURL
+            case let x as String: u = URL(string: x)
+            default: u = nil
+            }
+            if let u = u { cands.append((r, u)); nAttr += 1 }
+        }
+        var nDet = 0
+        if let det = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+            for m in det.matches(in: text.string, options: [], range: full) {
+                guard let u = m.url, let sc = u.scheme?.lowercased(), sc == "http" || sc == "https" else { continue }
+                if !cands.contains(where: { NSIntersectionRange($0.0, m.range).length > 0 }) { cands.append((m.range, u)); nDet += 1 }
             }
         }
+        var nRects = 0
+        for (r, u) in cands {
+            var rects: [CGRect] = []
+            if let s = position(from: beginningOfDocument, offset: r.location),
+               let e = position(from: s, offset: r.length), let tr = textRange(from: s, to: e) {
+                rects += selectionRects(for: tr).map { $0.rect }
+            }
+            let gr = layoutManager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(forGlyphRange: gr, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                                  in: textContainer) { rect, _ in
+                rects.append(rect.offsetBy(dx: self.textContainerInset.left, dy: self.textContainerInset.top))
+            }
+            nRects += rects.count
+            if rects.contains(where: { !$0.isEmpty && $0.insetBy(dx: -8, dy: -8).contains(location) }) {
+                RichTextView.linia2LinkDiag = "ok"
+                return u
+            }
+        }
+        RichTextView.linia2LinkDiag = "L\(nAttr)D\(nDet)R\(nRects)p\(Int(location.x)),\(Int(location.y))b\(Int(bounds.width))x\(Int(bounds.height))"
         return nil
     }
 

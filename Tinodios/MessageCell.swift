@@ -243,7 +243,7 @@ class MessageCell: UICollectionViewCell {
             } else {
                 linia2LongPressURL = nil
             }
-            Linia2Browser.lastHit = "lp:" + (linia2LongPressURL == nil ? "0" : "1")
+            Linia2Browser.lastHit = "lp:" + (linia2LongPressURL == nil ? "0" : "1") + ":" + RichTextView.linia2LinkDiag
             delegate?.didLongTap(in: self)
             return
         }
@@ -268,7 +268,7 @@ class MessageCell: UICollectionViewCell {
             var url = content.getURLForTap(p)
             // LINIA2 (next30): ссылка в тексте — через UITextInput (getURLForTap её не находил).
             if url == nil { url = content.linia2LinkAt(p) }
-            Linia2Browser.lastHit = "tap:" + (url == nil ? "0" : (url!.scheme ?? "?"))
+            Linia2Browser.lastHit = "tap:" + (url == nil ? "0" : (url!.scheme ?? "?")) + ":" + RichTextView.linia2LinkDiag
             delegate?.didTapContent(in: self, url: url)
         case containerView.frame.contains(touchLocation):
             delegate?.didTapMessage(in: self)
