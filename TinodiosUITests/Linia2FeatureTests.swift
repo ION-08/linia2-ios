@@ -1576,6 +1576,12 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         XCTAssertTrue(ok(), "\(what): \(browserProbe())")
     }
 
+    /// Нажатие точно в центр рамки (element.tap() для текста сообщения попадал в левый верхний угол — мимо ссылки).
+    private func tapCenter(_ e: XCUIElement) {
+        wait(e, "сообщение со ссылкой", timeout: 10)
+        e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
     private func launchForBrowser() {
         app.launchArguments += ["-l2-test-no-external", "-l2-feature-on=inAppBrowser"]
         openPeerChat()
@@ -1588,11 +1594,11 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         send("Ссылка " + link)
         sleep(1)
         let inapp0 = probeInt("inapp"), ext0 = probeInt("ext")
-        labelContains(link).tap()
+        tapCenter(labelContains(link))
         waitProbe("встроенный браузер не открылся") { probeInt("inapp") == inapp0 + 1 && browserProbe().contains("shown=1") }
         XCTAssertEqual(probeInt("ext"), ext0, "ссылка ушла наружу при включённом встроенном браузере")
         XCTAssertTrue(browserProbe().contains("last=" + link), "открыта не та ссылка: \(browserProbe())")
-        let done = app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Готово'}")).firstMatch
+        let done = app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Готово'} OR identifier IN {'Done', 'DoneButton'}")).firstMatch
         wait(done, "кнопка «Готово» встроенного браузера", timeout: 20)
         sleep(2)
         XCTAssertFalse(app.staticTexts["Введите PIN-код"].exists, "при открытии браузера появился экран PIN")
@@ -1613,7 +1619,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         let link = browserLink + "/2"
         send("Ссылка " + link)
         sleep(1)
-        labelContains(link).press(forDuration: 1.0)
+        labelContains(link).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.0)
         wait(any("l2.menu"), "меню сообщения", timeout: 5)
         for (id, title) in [("l2.menu.openLink", "Открыть"), ("l2.menu.openLinkExternal", "Открыть в браузере"), ("l2.menu.copyLink", "Копировать ссылку")] {
             let e = wait(any(id), "пункт «\(title)»", timeout: 5)
@@ -1648,7 +1654,7 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         openChat(with: peerName)
         wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода")
         let ext1 = probeInt("ext"), inapp1 = probeInt("inapp")
-        labelContains(link).tap()
+        tapCenter(labelContains(link))
         waitProbe("при выключенной настройке ссылка не ушла наружу") { probeInt("ext") == ext1 + 1 }
         sleep(1)
         XCTAssertEqual(probeInt("inapp"), inapp1, "при выключенной настройке открылся встроенный браузер")
