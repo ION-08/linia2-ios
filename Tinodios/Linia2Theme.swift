@@ -542,6 +542,8 @@ final class L2TableHeader: UIView {
     /// чтобы изменение можно было анимировать (строки списка плавно сдвигаются).
     func refit(in table: UITableView) {
         let w = bounds.width > 0 ? bounds.width : table.bounds.width
+        setNeedsLayout()
+        layoutIfNeeded()   // UIStackView применяет скрытие/показ частей при раскладке — до замера
         let h = systemLayoutSizeFitting(CGSize(width: w, height: UIView.layoutFittingCompressedSize.height),
                                         withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
         frame.size.height = h

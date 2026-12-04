@@ -159,20 +159,36 @@ extension ChatListViewController {
             UIAccessibility.post(notification: .layoutChanged, argument: nil)
             return
         }
-        r.alpha = on ? 0 : 1
-        UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+        // Скрытие/показ в UIStackView — вне блока анимации (в блоке стек применяет его позже замера высоты шапки:
+        // шапка выходила ниже нужного и строка сжималась — прогон 3: 38–50 pt вместо 72); после анимации — контрольный пересчёт.
+        let collapse = {
             r.isHidden = !on
-            r.alpha = on ? 1 : 0
-            h.refit(in: tv)
-            tv.layoutIfNeeded()
-        } completion: { _ in
-            r.alpha = 1
-            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            let target = h.systemLayoutSizeFitting(CGSize(width: h.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                h.frame.size.height = target
+                h.layoutIfNeeded()
+                tv.tableHeaderView = h
+                tv.layoutIfNeeded()
+                if on { r.alpha = 1 }
+            } completion: { _ in
+                r.alpha = 1
+                h.refit(in: tv)   // контрольный пересчёт после раскладки стека (та же высота — без изменений на экране)
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
+        }
+        if on {
+            r.alpha = 0
+            collapse()
+        } else {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState]) { r.alpha = 0 } completion: { _ in
+                guard !L2ArchiveTG.revealed, r.superview != nil, !r.isHidden else { r.alpha = 1; return }
+                collapse()
+            }
         }
     }
 
-    /// Прокрутка: потянули за верх достаточно — отметка (лёгкая отдача), раскроется при отпускании.
     /// Как в Telegram: строка раскрывается уже во время потягивания, как только пройден порог (и при отпускании — запасной путь).
     func linia2ArchiveDidScroll(_ sv: UIScrollView) {
         if sv.isDragging { linia2ArchiveMaxPull = max(linia2ArchiveMaxPull, -linia2VisibleTop) }
