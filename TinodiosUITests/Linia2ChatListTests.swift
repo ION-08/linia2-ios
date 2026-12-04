@@ -254,17 +254,156 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         }
     }
 
+    /// Строка «Архив» (как в Telegram: свёрнута, пока список не потянули вниз за верх).
+    private var archiveRow: XCUIElement { any("l2.chats.archive") }
+
+    /// Список прокручен вниз (длинный список) — вернуть к началу (шапка «Чаты» с кнопкой «Новый чат» видна).
+    private func scrollListToTop() {
+        let compose = app.buttons["Новый чат"].firstMatch
+        for _ in 0..<4 where !(compose.exists && compose.isHittable) { app.tables.firstMatch.swipeDown(); sleep(1) }
+    }
+
+    /// Потянуть список вниз за верх (оверскролл ≫ высоты строки «Архив»).
+    private func pullListDown() {
+        scrollListToTop()
+        let t = app.tables.firstMatch
+        let from = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        let to = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+    }
+
+    /// Смахнуть список вверх.
+    private func pullListUp() {
+        let t = app.tables.firstMatch
+        let from = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let to = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0)
+        sleep(2)
+    }
+
+    private func waitGone(_ e: XCUIElement, _ what: String, timeout: TimeInterval = 6) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end, e.exists { usleep(300_000) }
+        if e.exists { screenshot("ВИДНО-" + what); XCTFail("\(what): элемент ещё виден") }
+    }
+
+    /// Строка «Архив» появилась после потягивания; нет — в сообщении состояние из приложения (accessibilityValue таблицы).
+    @discardableResult
+    private func waitArchiveRow(_ what: String) -> XCUIElement {
+        if !archiveRow.waitForExistence(timeout: 6) {
+            screenshot("НЕ НАЙДЕНО-" + what)
+            XCTFail("Не появился элемент: \(what) [\((app.tables.firstMatch.value as? String) ?? "-")]")
+        }
+        return archiveRow
+    }
+
+    /// Строка «Архив» видна целиком: под шапкой «Чаты»/поиском, над списком, в пределах экрана, нужной высоты.
+    private func checkArchiveRowLook(_ arch: XCUIElement) {
+        let f = arch.frame, screen = app.windows.firstMatch.frame
+        XCTAssertTrue(arch.isHittable, "строка «Архив» не нажимается: \(f)")
+        XCTAssertGreaterThanOrEqual(f.minX, screen.minX, "«Архив» за левым краем: \(f)")
+        XCTAssertLessThanOrEqual(f.maxX, screen.maxX, "«Архив» за правым краем: \(f)")
+        XCTAssertGreaterThanOrEqual(f.height, 56, "«Архив» сжата: \(f)")
+        let first = app.tables.firstMatch.cells.element(boundBy: 0)
+        if first.exists { XCTAssertLessThanOrEqual(f.maxY, first.frame.minY + 1, "«Архив» не над списком: \(f) / \(first.frame)") }
+    }
+
+    /// Упал посреди теста — вернуть «Собеседник CI» из архива через приложение (иначе следующие тесты не найдут строку:
+    /// сброс на сервере в openList локальную отметку архива не снимает).
+    private func restoreFromArchiveIfNeeded() {
+        guard app.state == .runningForeground, !row(bName).exists else { return }
+        for _ in 0..<3 where app.navigationBars.buttons.firstMatch.exists && !archiveRow.exists && !row(cName).exists { app.navigationBars.buttons.firstMatch.tap(); sleep(1) }
+        if !archiveRow.exists { pullListDown() }
+        guard archiveRow.exists else { return }
+        archiveRow.tap()
+        let r = row(bName)
+        guard r.waitForExistence(timeout: 8) else { return }
+        swipe(r, right: false)
+        let b = swipeButton("Вернуть")
+        if b.waitForExistence(timeout: 3) { b.tap() }
+        sleep(2)
+        if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.firstMatch.tap() }
+    }
+
     func testCL2_ArchiveRowAndBack() {
+        addTeardownBlock { [weak self] in self?.restoreFromArchiveIfNeeded() }
         openList()
+        // пустой архив — строки нет и потягиванием не появляется
+        XCTAssertFalse(archiveRow.exists, "архив пуст, а строка «Архив» есть")
+        pullListDown()
+        XCTAssertFalse(archiveRow.exists, "архив пуст, а после потягивания вниз строка «Архив» появилась")
         // длинный свайп влево — «В архив»
         swipe(row(bName), right: false, full: true)
         _ = state("«\(bName)» в архиве", { s in s.topic(self.bName).map { s.arch[$0] as? Bool == true } == true })
-        let arch = wait(any("l2.chats.archive"), "строка «Архив» сверху", timeout: 10)
+        sleep(2)
+        XCTAssertFalse(row(bName).exists, "«\(bName)» остался в списке после «В архив»")
+        // как в Telegram: строка «Архив» свёрнута…
+        XCTAssertFalse(archiveRow.exists, "строка «Архив» видна сразу — должна быть свёрнута до потягивания вниз")
+        screenshot("chatlist-archive-hidden")
+        // …потянули вниз за верх — раскрылась и осталась
+        pullListDown()
+        let arch = waitArchiveRow("строка «Архив» после потягивания вниз")
+        sleep(1)
+        XCTAssertTrue(arch.exists, "строка «Архив» снова свернулась сама")
         XCTAssertTrue(arch.label.contains(bName), "в строке «Архив» нет имени: \(arch.label)")
+        checkArchiveRowLook(arch)
         screenshot("chatlist-archive-row")
+        // нажатие — экран архива с этим чатом
         arch.tap()
         let r = wait(row(bName), "«\(bName)» в архиве", timeout: 10)
         screenshot("chatlist-archive")
+        // назад — строка осталась раскрытой (состояние на сеанс)
+        app.navigationBars.buttons.firstMatch.tap(); sleep(2)
+        wait(row(cName), "список чатов после «Назад»", timeout: 10)
+        XCTAssertTrue(archiveRow.waitForExistence(timeout: 4), "после возврата из архива строка «Архив» свернулась")
+        // смахнули вверх — спряталась
+        pullListUp()
+        waitGone(archiveRow, "строка «Архив» после смахивания вверх")
+        screenshot("chatlist-archive-swiped-up")
+        // снова потянули — видна; свайп влево по ней → «Скрыть»
+        pullListDown()
+        let arch2 = waitArchiveRow("строка «Архив» после второго потягивания")
+        let from = arch2.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+        let to = arch2.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.1)
+        let hide = wait(any("l2.chats.archive.hide"), "кнопка «Скрыть» на строке «Архив»", timeout: 4)
+        XCTAssertEqual(hide.label, "Скрыть")
+        screenshot("chatlist-archive-hide-swipe")
+        hide.tap()
+        waitGone(archiveRow, "строка «Архив» после «Скрыть»")
+        // вернуть чат из архива (через раскрытую строку)
+        pullListDown()
+        waitArchiveRow("строка «Архив» перед возвратом чата").tap()
+        let r2 = wait(row(bName), "«\(bName)» в архиве (2)", timeout: 10)
+        _ = r
+        swipe(r2, right: false)
+        tapSwipe(r2, "Вернуть", index: 2, count: 3, right: false)
+        _ = state("«\(bName)» возвращён из архива", { s in s.topic(self.bName).map { s.arch[$0] == nil } == true })
+        sleep(2)
+        if app.navigationBars.buttons.firstMatch.exists, !row(cName).exists { app.navigationBars.buttons.firstMatch.tap() }
+        wait(row(bName), "«\(bName)» снова в списке", timeout: 10)
+        // архив пуст — строки нет, потягивание вниз её не показывает
+        sleep(1)
+        XCTAssertFalse(archiveRow.exists, "архив пуст, а строка «Архив» есть")
+        pullListDown()
+        XCTAssertFalse(archiveRow.exists, "архив пуст, а после потягивания строка «Архив» появилась")
+    }
+
+    /// features.archiveRowTG=false — прежнее поведение: строка «Архив» видна сразу после архивирования.
+    func testCL2b_ArchiveRowFlagOff() {
+        addTeardownBlock { [weak self] in self?.restoreFromArchiveIfNeeded() }
+        app.launchArguments += ["-l2-feature-off=archiveRowTG"]
+        openList()
+        swipe(row(bName), right: false, full: true)
+        _ = state("«\(bName)» в архиве", { s in s.topic(self.bName).map { s.arch[$0] as? Bool == true } == true })
+        let arch = wait(archiveRow, "строка «Архив» сверху (флаг выключен — видна сразу)", timeout: 10)
+        XCTAssertTrue(arch.label.contains(bName), "в строке «Архив» нет имени: \(arch.label)")
+        pullListUp()
+        XCTAssertTrue(archiveRow.exists, "флаг выключен, а строка «Архив» спряталась")
+        scrollListToTop()
+        arch.tap()
+        let r = wait(row(bName), "«\(bName)» в архиве", timeout: 10)
         swipe(r, right: false)
         tapSwipe(r, "Вернуть", index: 2, count: 3, right: false)
         _ = state("«\(bName)» возвращён из архива", { s in s.topic(self.bName).map { s.arch[$0] == nil } == true })

@@ -28,6 +28,14 @@ final class L2ChatListDataSource: UITableViewDiffableDataSource<Int, String> {
     }
 }
 
+/// LINIA2 (next30): «Архив» как в Telegram (features.archiveRowTG). Раскрыта ли строка — на сеанс (при запуске свёрнута).
+enum L2ArchiveTG {
+    static var revealed = false
+    static var on: Bool { Linia2Config.shared.feature("archiveRowTG", default: true) }
+    /// Насколько потянуть список за верх, чтобы раскрыть (≈ высота строки 72 без отступов).
+    static let pullThreshold: CGFloat = 64
+}
+
 extension ChatListViewController {
     // MARK: - Данные
 
@@ -105,18 +113,136 @@ extension ChatListViewController {
     func linia2UpdateArchiveRow() {
         let arch = (archivedTopics ?? []).filter { $0.isJoiner }
         let show = Linia2ChatList.enabled && !arch.isEmpty && linia2FilterIndex == 0 && !linia2Sorting   // при наборе в поиске шапку не пересобираем (клавиатура)
+        if arch.isEmpty, archivedTopics != nil { L2ArchiveTG.revealed = false }   // архив опустел — следующий раз снова свёрнута
         if show {
             if linia2ArchiveRow == nil {
                 let r = L2ArchiveRow()
-                r.addAction(UIAction { [weak self] _ in self?.performSegue(withIdentifier: "Chats2Archive", sender: nil) }, for: .touchUpInside)
+                r.onOpen = { [weak self] in self?.performSegue(withIdentifier: "Chats2Archive", sender: nil) }
+                r.onHide = { [weak self] in self?.linia2SetArchiveRevealed(false, animated: true) }
                 linia2ArchiveRow = r
             }
+            linia2ArchiveRow?.hideEnabled = L2ArchiveTG.on
             linia2ArchiveRow?.update(arch)
         }
         if show != linia2ArchiveShown {
             linia2ArchiveShown = show
             linia2InstallHeader()
         }
+    }
+
+    // MARK: - «Архив» как в Telegram (features.archiveRowTG, по умолчанию вкл.)
+    //  Строка свёрнута; потянуть список вниз за верх (≥ высоты строки) — раскрывается и остаётся; прокрутка вверх мимо неё
+    //  или смахивание вверх, свайп влево → «Скрыть» — снова свёрнута. Состояние — на сеанс (при запуске свёрнута).
+    //  Выключено с сервера — строка видна всегда (как до next30).
+
+    /// Видимая верхняя граница содержимого (под строкой состояния).
+    private var linia2VisibleTop: CGFloat { tableView.contentOffset.y + tableView.adjustedContentInset.top }
+
+    func linia2SetArchiveRevealed(_ on: Bool, animated: Bool) {
+        L2ArchiveTG.revealed = on
+        linia2ArchivePullArmed = false
+        guard L2ArchiveTG.on, linia2ArchiveShown, let r = linia2ArchiveRow, let h = linia2Header, r.superview != nil, r.isHidden == on else { return }
+        r.closeSwipe(animated: false)
+        let tv = tableView!
+        if !on, r.convert(r.bounds, to: tv).maxY <= linia2VisibleTop + 0.5 {
+            // строка уже за верхним краем — свернуть, сдвинув смещение на ту же высоту (видимое не прыгает)
+            let oldH = h.frame.height
+            r.isHidden = true
+            h.refit(in: tv)
+            let dy = oldH - h.frame.height
+            tv.contentOffset.y = max(-tv.adjustedContentInset.top, tv.contentOffset.y - dy)
+            return
+        }
+        guard animated, view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
+            r.isHidden = !on
+            h.refit(in: tv)
+            UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            return
+        }
+        // Скрытие/показ в UIStackView — вне блока анимации (в блоке стек применяет его позже замера высоты шапки:
+        // шапка выходила ниже нужного и строка сжималась — прогон 3: 38–50 pt вместо 72); после анимации — контрольный пересчёт.
+        let collapse = {
+            r.isHidden = !on
+            let target = h.systemLayoutSizeFitting(CGSize(width: h.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+                                                   withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+            UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState]) {
+                h.frame.size.height = target
+                h.layoutIfNeeded()
+                tv.tableHeaderView = h
+                tv.layoutIfNeeded()
+                if on { r.alpha = 1 }
+            } completion: { _ in
+                r.alpha = 1
+                h.refit(in: tv)   // контрольный пересчёт после раскладки стека (та же высота — без изменений на экране)
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
+        }
+        if on {
+            r.alpha = 0
+            collapse()
+        } else {
+            UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState]) { r.alpha = 0 } completion: { _ in
+                guard !L2ArchiveTG.revealed, r.superview != nil, !r.isHidden else { r.alpha = 1; return }
+                collapse()
+            }
+        }
+    }
+
+    /// Как в Telegram: строка раскрывается уже во время потягивания, как только пройден порог (и при отпускании — запасной путь).
+    func linia2ArchiveDidScroll(_ sv: UIScrollView) {
+        if sv.isDragging { linia2ArchiveMaxPull = max(linia2ArchiveMaxPull, -linia2VisibleTop) }
+        guard L2ArchiveTG.on, linia2ArchiveShown, !L2ArchiveTG.revealed, sv.isDragging else { linia2ArchivePullArmed = false; return }
+        linia2ArchivePullArmed = -linia2VisibleTop >= L2ArchiveTG.pullThreshold
+        if linia2ArchivePullArmed {
+            linia2SetArchiveRevealed(true, animated: true)
+            linia2ArchiveProbe("pull")
+        }
+    }
+
+    /// Автотест (-l2-uitest): состояние строки «Архив» — в accessibilityValue таблицы (в сообщении о падении теста).
+    func linia2ArchiveProbe(_ ev: String) {
+        guard Linia2TestHook.enabled else { return }
+        tableView.accessibilityValue = "arch on=\(L2ArchiveTG.on) shown=\(linia2ArchiveShown) rev=\(L2ArchiveTG.revealed) " +
+            "hidden=\(linia2ArchiveRow?.isHidden ?? true) inHdr=\(linia2ArchiveRow?.superview != nil) maxPull=\(Int(linia2ArchiveMaxPull)) " +
+            "top=\(Int(linia2VisibleTop)) bounce=\(tableView.alwaysBounceVertical) ev=\(ev)"
+    }
+
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        linia2ArchiveMaxPull = 0
+        guard L2ArchiveTG.on, let r = linia2ArchiveRow, linia2ArchiveShown, !r.isHidden else { linia2ArchiveDragFromVisible = false; return }
+        linia2ArchiveDragFromVisible = r.convert(r.bounds, to: scrollView).maxY > linia2VisibleTop + 1
+    }
+
+    override func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        defer { linia2ArchiveProbe("end") }
+        guard L2ArchiveTG.on, linia2ArchiveShown, let r = linia2ArchiveRow else { return }
+        if !L2ArchiveTG.revealed || r.isHidden {
+            if -linia2VisibleTop >= L2ArchiveTG.pullThreshold { linia2SetArchiveRevealed(true, animated: true) }
+            return
+        }
+        // смахнули вверх, начав с видимой строкой: остановится, не уведя её за край, — свернуть сразу;
+        // уведёт за край — свернётся по окончании прокрутки (без сдвига видимого)
+        guard linia2ArchiveDragFromVisible, scrollView.panGestureRecognizer.translation(in: scrollView).y < -40 else { return }
+        let landTop = targetContentOffset.pointee.y + scrollView.adjustedContentInset.top
+        if landTop < r.convert(r.bounds, to: scrollView).maxY { linia2SetArchiveRevealed(false, animated: true) }
+    }
+
+    override func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { linia2ArchiveScrollEnded() }
+    }
+
+    override func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { linia2ArchiveScrollEnded() }
+
+    override func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { linia2ArchiveScrollEnded() }
+
+    override func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { linia2ArchiveScrollEnded() }
+
+    /// Прокрутка закончилась, строка раскрыта, но уехала за верхний край — свернуть (как в Telegram).
+    private func linia2ArchiveScrollEnded() {
+        guard L2ArchiveTG.on, L2ArchiveTG.revealed, linia2ArchiveShown, let r = linia2ArchiveRow, !r.isHidden,
+              !tableView.isDragging, !tableView.isDecelerating else { return }
+        if r.convert(r.bounds, to: tableView).maxY <= linia2VisibleTop + 0.5 { linia2SetArchiveRevealed(false, animated: false) }
     }
 
     /// Части шапки списка, которые добавляет этот файл: «Архив» (перед «Избранным») и панель «Изменить порядок».
@@ -152,7 +278,11 @@ extension ChatListViewController {
                                          row.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 14), row.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8)])
             parts.append(bar)
         }
-        if linia2ArchiveShown, let r = linia2ArchiveRow { parts.append(r) }
+        if linia2ArchiveShown, let r = linia2ArchiveRow {
+            r.isHidden = L2ArchiveTG.on && !L2ArchiveTG.revealed   // как в Telegram — свёрнута, пока не потянули вниз
+            r.alpha = 1
+            parts.append(r)
+        }
         return parts
     }
 

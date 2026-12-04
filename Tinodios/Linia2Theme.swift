@@ -537,6 +537,19 @@ final class L2TableHeader: UIView {
         frame.size.height = h
         table.tableHeaderView = self
     }
+
+    /// Пересчитать высоту уже установленной шапки (часть свернули/раскрыли) — без промежуточной раскладки,
+    /// чтобы изменение можно было анимировать (строки списка плавно сдвигаются).
+    func refit(in table: UITableView) {
+        let w = bounds.width > 0 ? bounds.width : table.bounds.width
+        setNeedsLayout()
+        layoutIfNeeded()   // UIStackView применяет скрытие/показ частей при раскладке — до замера
+        let h = systemLayoutSizeFitting(CGSize(width: w, height: UIView.layoutFittingCompressedSize.height),
+                                        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+        frame.size.height = h
+        layoutIfNeeded()
+        table.tableHeaderView = self
+    }
 }
 
 // MARK: - Аватар-заглушка (буквы) для списков без картинки

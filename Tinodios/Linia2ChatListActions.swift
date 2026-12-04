@@ -554,22 +554,65 @@ extension UIViewController {
 }
 
 // MARK: - Строка «Архив» над списком (имена архивных чатов через запятую, серый счётчик)
+//  LINIA2 (next30, features.archiveRowTG): как в Telegram — по умолчанию свёрнута, раскрывается потягиванием списка вниз,
+//  прячется прокруткой/смахиванием вверх и свайпом влево → «Скрыть» (Linia2ChatListController, «Архив как в Telegram»).
 
-final class L2ArchiveRow: UIControl {
+final class L2ArchiveRow: UIView {
+    /// Нажатие на строку — открыть архив; «Скрыть» (свайп влево) — свернуть строку.
+    var onOpen: (() -> Void)?
+    var onHide: (() -> Void)?
+    /// Свайп «Скрыть» доступен (только в режиме как в Telegram).
+    var hideEnabled = false { didSet { content.accessibilityCustomActions = hideEnabled ? [hideAction] : nil } }
+
+    private let content = UIControl()
+    private let hideButton = UIButton(type: .custom)
     private let icon = UIImageView()
     private let title = UILabel()
     private let names = UILabel()
     private let count = UILabel()
+    private let pan = UIPanGestureRecognizer()
+    private var slide: CGFloat = 0
+    private var startSlide: CGFloat = 0
+    private var armed = false
+    private static let buttonWidth: CGFloat = 76
+    private lazy var hideAction = UIAccessibilityCustomAction(name: "Скрыть") { [weak self] _ in self?.onHide?(); return true }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        accessibilityIdentifier = "l2.chats.archive"
-        isAccessibilityElement = true
-        accessibilityTraits = .button
+        clipsToBounds = true
+        accessibilityIdentifier = "l2.chats.archiveRow"
+        content.accessibilityIdentifier = "l2.chats.archive"
+        content.isAccessibilityElement = true
+        content.accessibilityTraits = .button
+        content.backgroundColor = L2.background
+        content.addAction(UIAction { [weak self] _ in
+            guard let self = self else { return }
+            if self.slide != 0 { self.closeSwipe(animated: true) } else { self.onOpen?() }
+        }, for: .touchUpInside)
+        // «Скрыть» — под строкой справа (свайп влево), как в Telegram
+        let grey = UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1)
+        hideButton.backgroundColor = grey
+        hideButton.layer.cornerRadius = 16
+        hideButton.layer.cornerCurve = .continuous
+        hideButton.setImage(UIImage(systemName: "eye.slash.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal), for: .normal)
+        hideButton.accessibilityLabel = "Скрыть"
+        hideButton.accessibilityIdentifier = "l2.chats.archive.hide"
+        hideButton.isHidden = true
+        hideButton.addAction(UIAction { [weak self] _ in
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self?.closeSwipe(animated: false)
+            self?.onHide?()
+        }, for: .touchUpInside)
+        hideButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hideButton)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+
         icon.image = L2.symbol("archivebox.fill", 22, .semibold)
         icon.tintColor = .white
         icon.contentMode = .center
-        icon.backgroundColor = UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1)
+        icon.backgroundColor = grey
         icon.layer.cornerRadius = 28
         icon.clipsToBounds = true
         icon.translatesAutoresizingMaskIntoConstraints = false
@@ -584,7 +627,7 @@ final class L2ArchiveRow: UIControl {
         names.lineBreakMode = .byTruncatingTail
         count.font = L2.font(13, .bold)
         count.textColor = .white
-        count.backgroundColor = UIColor(red: 0.56, green: 0.56, blue: 0.58, alpha: 1)
+        count.backgroundColor = grey
         count.textAlignment = .center
         count.layer.cornerRadius = 11
         count.clipsToBounds = true
@@ -600,17 +643,27 @@ final class L2ArchiveRow: UIControl {
         row.alignment = .center
         row.isUserInteractionEnabled = false
         row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
+        content.addSubview(row)
         let h = heightAnchor.constraint(equalToConstant: 72)
         h.priority = .defaultHigh
         NSLayoutConstraint.activate([
             h,
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-            row.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
-            row.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -4),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.centerYAnchor.constraint(equalTo: content.centerYAnchor),
+            row.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: 4),
+            row.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -4),
+            row.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            hideButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hideButton.widthAnchor.constraint(equalToConstant: Self.buttonWidth),
+            hideButton.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            hideButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
+        pan.addTarget(self, action: #selector(onPan(_:)))
+        addGestureRecognizer(pan)   // начать ли — UIView.gestureRecognizerShouldBegin (ниже)
     }
 
     required init?(coder: NSCoder) { return nil }
@@ -621,7 +674,61 @@ final class L2ArchiveRow: UIControl {
         let n = list.filter { Linia2ChatList.hasUnread($0) }.count
         count.text = n > 0 ? (n > 99 ? "99+" : " \(n) ") : nil
         count.isHidden = n == 0
-        accessibilityLabel = "Архив: " + (names.text ?? "") + (n > 0 ? ", непрочитанных чатов \(n)" : "")
+        content.accessibilityLabel = "Архив: " + (names.text ?? "") + ", чатов \(list.count)" + (n > 0 ? ", непрочитанных чатов \(n)" : "")
+    }
+
+    // MARK: свайп влево — «Скрыть»
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === pan else { return super.gestureRecognizerShouldBegin(g) }
+        let v = pan.velocity(in: self)
+        return hideEnabled && abs(v.x) > abs(v.y) * 1.2 && (v.x < 0 || slide != 0)
+    }
+
+    private var fullWidth: CGFloat { max(Self.buttonWidth + 60, bounds.width * 0.6) }
+
+    @objc private func onPan(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            startSlide = slide
+            hideButton.isHidden = false
+        case .changed:
+            let s = min(0, startSlide + g.translation(in: self).x)
+            let was = armed
+            armed = -s >= fullWidth
+            if armed != was { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
+            setSlide(s)
+        case .ended, .cancelled, .failed:
+            let v = g.velocity(in: self).x
+            if g.state == .ended, armed {
+                closeSwipe(animated: false)
+                onHide?()
+            } else if g.state == .ended, v < -350 || (-slide > Self.buttonWidth / 2 && v < 350) {
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                    self.setSlide(-(Self.buttonWidth + 8))
+                }
+            } else {
+                closeSwipe(animated: true)
+            }
+        default: break
+        }
+    }
+
+    private func setSlide(_ s: CGFloat) {
+        slide = s
+        content.transform = CGAffineTransform(translationX: s, y: 0)
+    }
+
+    func closeSwipe(animated: Bool) {
+        armed = false
+        guard slide != 0 else { hideButton.isHidden = true; return }
+        let done = { (_: Bool) in if self.slide == 0 { self.hideButton.isHidden = true } }
+        if animated {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: { self.setSlide(0) }, completion: done)
+        } else {
+            setSlide(0)
+            done(true)
+        }
     }
 }
 
