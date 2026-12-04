@@ -167,6 +167,8 @@ enum Linia2TestHook {
     ///  -l2-test-sig-off  — без call-sig (только Tinode), как features.callSigServer=false.
     static var dropTinodeOffer: Bool { flag("-l2-test-drop-tinode-offer") }
     static var noMedia: Bool { flag("-l2-test-no-media") }
+    /// next30: приглашение «получило 486» (собеседник занят / встречный вызов) — без отправки на сервер.
+    static var inviteBusy: Bool { flag("-l2-test-invite-busy") }
     static var sigOff: Bool { flag("-l2-test-sig-off") }
     private static var bgTask: UIBackgroundTaskIdentifier = .invalid
 
@@ -349,6 +351,10 @@ enum Linia2TestHook {
             ("eng", Linia2TestProbe.callEngine), ("nbg", Linia2TestProbe.nativeBg), ("wsw", Linia2TestProbe.webSwitches),
             ("wswice", Linia2TestProbe.webSwitchIceMs), ("bga", Linia2TestProbe.bgAnswers), ("pstorm", Linia2TestProbe.pathEvents),
             ("tr", Linia2Transports.shared.testCode),
+            ("coreq", Linia2TestProbe.callOfferReqAfterMedia), ("creneg", Linia2TestProbe.callRenegoAfterMedia),
+            ("cresent", Linia2TestProbe.callOfferResentAfterMedia), ("crestart", Linia2TestProbe.callIceRestartAfterMedia),
+            ("crec", Linia2TestProbe.callReconnectAfterMedia),
+            ("glare", Linia2TestProbe.glareMerges), ("busy486", Linia2TestProbe.inviteBusy),
             ("queued", c["queued"] ?? -1), ("oldf", wiped ? oldFiles().count : -1),
             ("copyrows", copy["rows"] ?? -1), ("copyplain", copy["plain"] ?? -1), ("copyread", copy["read"] ?? -1),
         ]

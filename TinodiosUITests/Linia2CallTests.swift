@@ -363,6 +363,25 @@ class Linia2CallTestBase: XCTestCase {
         return out
     }
 
+    /// next30 (баг 1029, call_diag 04.12): после «media-ok» за время разговора — ни одного offer-req и ни одного
+    /// пересогласования (наш offer / новый offer собеседника = ICE restart). Счётчики coreq/creneg — l2.test.state.
+    /// Также offer-resent (cresent), ice-restart (crestart), переподключение (crec). renego=false — без creneg (видео).
+    func assertNoMidCallRenego(_ what: String, renego: Bool = true) {
+        let h = callHook(what)
+        Self.checkNoMidCallRenego(h, what, renego: renego)
+    }
+
+    static func checkNoMidCallRenego(_ h: [String: Int], _ what: String, renego: Bool, file: StaticString = #filePath, line: UInt = #line) {
+        let keys = ["coreq": "offer-req после соединения", "cresent": "offer-resent после соединения",
+                    "crestart": "ICE restart посреди разговора", "crec": "переподключение посреди разговора"]
+            .merging(renego ? ["creneg": "пересогласование посреди разговора"] : [:]) { a, _ in a }
+        print("L2-RENEGO \(what): " + keys.keys.sorted().map { "\($0)=\(h[$0].map(String.init) ?? "нет")" }.joined(separator: " "))
+        for (k, text) in keys.sorted(by: { $0.key < $1.key }) {
+            guard let v = h[k] else { XCTFail("\(what): нет счётчика \(k) в l2.test.state", file: file, line: line); continue }
+            XCTAssertEqual(v, 0, "\(what): \(text) (\(k)=\(v))", file: file, line: line)
+        }
+    }
+
     func assertCallClosed(_ what: String, timeout: TimeInterval) {
         let end = Date().addingTimeInterval(timeout)
         while any("l2.call.hangup").exists && Date() < end { usleep(500_000) }
@@ -411,6 +430,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         openChat(with: name)
         guard dial(video: video, what) else { return }
         holdConnected(what)
+        if !video { assertNoMidCallRenego(what) }
         toggleMicAndCamera(what)
         hangUp(what)
         assertInCallLog(name: name, video: video, what)
@@ -421,6 +441,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         tab("l2.tab.chats").tap()
         acceptIncoming(timeout: 600)
         holdConnected(what)
+        if !video { assertNoMidCallRenego(what) }
         toggleMicAndCamera(what)
         hangUp(what)
         assertInCallLog(name: name, video: video, what)
@@ -509,6 +530,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         // 1025: таймер — только после двух замеров роста аудиобайт в обе стороны (+~2 с к прежним 6 с).
         if let dt = dt { XCTAssertLessThanOrEqual(dt, 8.0, "\(what): звук в обе стороны только через \(String(format: "%.1f", dt)) с после ответа") }
         holdConnected(what)
+        assertNoMidCallRenego(what)
         hangUp(what)
         assertInCallLog(name: peerName, video: false, what)
         XCTAssertEqual(app.state, .runningForeground, "\(what): вылет")
@@ -612,6 +634,7 @@ final class Linia2CallPeerTests: Linia2CallTestBase {
         tab("l2.tab.chats").tap()
         acceptIncoming(timeout: 900)
         holdConnected(what)
+        assertNoMidCallRenego(what)
         toggleMicAndCamera(what)
         // Трубку кладёт звонящий (A) — ждём завершения у себя.
         assertCallClosed(what, timeout: 120)
@@ -778,6 +801,11 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         else { note("PiP не поддерживается на этом устройстве (симулятор) — проверка окна PiP пропущена") }
         XCTAssertGreaterThan(s0["rvf"] ?? 0, 10, "нет кадров видео собеседника до сворачивания")
         screenshot("pip-before")
+        // next30: 30 с разговора без offer-req / offer-resent / ICE restart / переподключения.
+        let talkEnd = Date().addingTimeInterval(35)
+        while (connectedSeconds() ?? 0) < 30 && Date() < talkEnd { sleep(1) }
+        XCTAssertGreaterThanOrEqual(connectedSeconds() ?? 0, 30, "видеозвонок: нет 30 с разговора (\(callStateLabel))")
+        assertNoMidCallRenego("iOS → веб (видео, PiP)", renego: false)
 
         XCUIDevice.shared.press(.home)
         sleep(8)

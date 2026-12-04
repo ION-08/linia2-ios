@@ -1599,9 +1599,28 @@ final class TinodiosUITestsZCallSig: Linia2CallTestBase {
         waitForExpectations(timeout: 90)
         sleep(5)
         screenshot("call-sig-lp-connected")
+        // next30: 30 с разговора — без offer-req/ICE restart после соединения (звонящий не пересогласует по offer-req).
+        sleep(25)
+        XCTAssertNotNil(connectedSeconds(), "звонок оборвался: \(callStateLabel)")
+        assertNoMidCallRenego("iOS → веб (call-sig, long-polling)")
         any("l2.call.hangup").tap()
         sleep(3)
         XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")
+    }
+
+    /// next30: приглашение получило 486 (собеседник занят, встречного входящего нет) — «Собеседник сейчас занят»,
+    /// экран звонка закрывается сам (≈3,5 с ожидания встречного + 2 с), не висит на «Соединение с сервером…».
+    func test4_InviteBusyClosesScreen() throws {
+        app.launchArguments += ["-l2-test-invite-busy"]
+        let state = startCall("invite-busy")
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Собеседник сейчас занят'"), evaluatedWith: state)
+        waitForExpectations(timeout: 25)
+        screenshot("invite-busy")
+        let end = Date().addingTimeInterval(10)
+        while any("l2.call.hangup").exists && Date() < end { usleep(300_000) }
+        XCTAssertFalse(any("l2.call.hangup").exists, "экран звонка не закрылся после «Собеседник сейчас занят»")
+        XCTAssertEqual(callHook("busy")["busy486"], 1, "нет отметки 486 в l2.test.state")
+        XCTAssertEqual(app.state, .runningForeground, "вылет")
     }
 
     /// Медиа не идёт (исходящий RTP остановлен) — через 15 с после ответа «Не удалось соединиться: нет связи» и «Перезвонить».

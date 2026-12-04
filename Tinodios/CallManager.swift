@@ -94,6 +94,9 @@ class CallManager {
     }
     /// Входящий в автотестах (без CallKit) — алертом; закрывается при завершении звонка.
     private weak var testIncomingAlert: UIAlertController?
+    /// next30 (callGlareMerge): отложенный встречный входящий и время 486 по нашему приглашению (главный поток).
+    private var glareIncoming: (topic: String, from: String, seq: Int, audioOnly: Bool, callerName: String?, at: Date)?
+    private var glareBusy: (topic: String, at: Date)?
 
     // Returns true if the user originated the call.
     var currentCallIsOutgoing: Bool {
@@ -296,6 +299,10 @@ class CallManager {
                 completion?(nil)
                 return
             }
+            if linia2StashGlare(topic: topicName, from: fromUid, seq: seq, audioOnly: audioOnly, callerName: callerName) {
+                completion?(CallError.busy("Glare: incoming kept for auto-answer"))
+                return
+            }
             Cache.log.info("Hanging up: another call in progress")
             let tinode = Cache.tinode
             tinode.videoCall(topic: topicName, seq: seq, event: "hang-up")
@@ -468,6 +475,8 @@ class CallManager {
                 // Пока шёл отчёт, тот же звонок пришёл по websocket и показан со своим UUID — наш снять.
                 Linia2TestProbe.voipDuplicates += 1
                 drop("dup")
+            } else if let from = from, linia2StashGlare(topic: topic, from: from, seq: seq, audioOnly: audioOnly, callerName: callerName) {
+                drop("glare")   // встречный вызов: примем его после 486 по нашему (новым показом)
             } else {
                 // Заняты другим звонком: собеседнику — «занято».
                 Cache.tinode.videoCall(topic: topic, seq: seq, event: "hang-up")
@@ -663,6 +672,87 @@ class CallManager {
         Linia2EndedCalls.mark(topic, seq)
     }
 
+    // MARK: next30 — встречный вызов (glare)
+
+    /// Входящий при нашем исходящем к тому же собеседнику, ещё не принятом сервером: не «занято», а отложить —
+    /// после 486 по нашему приглашению он будет принят автоматически. true — отложен.
+    func linia2StashGlare(topic: String, from: String, seq: Int, audioOnly: Bool, callerName: String?) -> Bool {
+        guard Linia2CallFlags.glareMerge, seq > 0, let cur = callInProgress,
+              Linia2GlareLogic.isGlare(outTopic: cur.topic, outFrom: cur.from, outSeq: cur.seq, myUid: Cache.tinode.myUid,
+                                       inTopic: topic, inFrom: from) else { return false }
+        Cache.log.info("CallManager: glare — incoming %@:%d kept while our invite is pending", topic, seq)
+        L2Log.event("l2_call_glare", ["step": "incoming"])
+        let run = {
+            self.glareIncoming = (topic, from, seq, audioOnly, callerName, Date())
+            Linia2CallCenter.shared.active?.diag?.add(["type": "glare-incoming", "seq": seq])
+            if Linia2GlareLogic.mergeOnBusy(busyAt: self.glareBusy?.at, topic: topic, busyTopic: self.glareBusy?.topic) {
+                self.linia2MergeGlare()
+            }
+        }
+        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
+        return true
+    }
+
+    /// Наше приглашение получило 486. true — встречный входящий уже есть, принимаем его (экран исходящего закроется).
+    func linia2OutgoingBusy(topic: String) -> Bool {
+        glareBusy = (topic, Date())
+        L2Log.event("l2_call_glare", ["step": "busy", "have_in": glareIncoming != nil ? 1 : 0])
+        if let g = glareIncoming, g.topic == topic, Linia2GlareLogic.usable(stashedAt: g.at) {
+            linia2MergeGlare()
+            return true
+        }
+        return false
+    }
+
+    /// Встречного не дождались — забыть.
+    func linia2GlareGiveUp(topic: String) {
+        if glareBusy?.topic == topic { glareBusy = nil }
+        if glareIncoming?.topic == topic { glareIncoming = nil }
+    }
+
+    /// Закрыть свой исходящий тихо и принять встречный входящий автоматически.
+    private func linia2MergeGlare() {
+        guard let g = glareIncoming else { return }
+        glareIncoming = nil
+        glareBusy = nil
+        Cache.log.info("CallManager: glare — auto-answering incoming %@:%d", g.topic, g.seq)
+        L2Log.event("l2_call_glare", ["step": "merge"])
+        if let vc = Linia2CallCenter.shared.active, !vc.closed, vc.callDirection == .outgoing, vc.topic?.name == g.topic {
+            vc.diag?.add(["type": "glare-merge", "seq": g.seq])
+            vc.handleCallClose()
+        }
+        if let cur = callInProgress, cur.topic == g.topic, cur.from == Cache.tinode.myUid {
+            completeCallInProgress(reportToSystem: true, reportToPeer: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard self.callInProgress == nil, !Linia2EndedCalls.contains(g.topic, g.seq) else { return }
+            self.displayIncomingCall(uuid: UUID(), onTopic: g.topic, originatingFrom: g.from, withSeqId: g.seq,
+                                     audioOnly: g.audioOnly, callerName: g.callerName) { err in
+                guard err == nil else { return }
+                DispatchQueue.main.async { self.linia2AutoAnswer(topic: g.topic, seq: g.seq) }
+            }
+        }
+    }
+
+    private func linia2AutoAnswer(topic: String, seq: Int) {
+        guard let call = callInProgress, call.topic == topic, call.seq == seq, !call.accepted else { return }
+        Linia2TestProbe.glareMerges += 1
+        if CallManager.useCallKit {
+            callController.request(CXTransaction(action: CXAnswerCallAction(call: call.uuid))) { error in
+                guard error != nil else { return }
+                Cache.log.error("CallManager: glare auto-answer via CallKit failed: %@", error!.localizedDescription)
+                DispatchQueue.main.async {
+                    CallManager.activateAudioSession(withSpeaker: !call.audioOnly)
+                    _ = self.acceptPendingCall()
+                }
+            }
+        } else {
+            dismissTestAlert()
+            CallManager.activateAudioSession(withSpeaker: !call.audioOnly)
+            Linia2CallSignaling.begin(topic: topic) { _ = self.acceptPendingCall() }
+        }
+    }
+
     private func dismissTestAlert() {
         DispatchQueue.main.async {
             guard let a = self.testIncomingAlert, a.presentingViewController != nil else { return }
@@ -816,7 +906,7 @@ extension CallManager: CallManagerImpl {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             guard let cur = self.callInProgress, cur.uuid == uuid, cur.accepted,
                   let vc = Linia2CallCenter.shared.active, !vc.closed, vc.connectedAt == nil,
-                  let diag = vc.diag, diag.has("accept-sent"), !diag.has("offer") else { return }
+                  let diag = vc.diag, diag.has("accept-sent"), !vc.l2OfferReceived else { return }
             Cache.log.info("CallManager: no offer %d s after accept — reconnecting signaling", 6 * (attempt + 1))
             L2Log.event("l2_call_no_offer", ["attempt": attempt])
             diag.add(["type": "no-offer", "attempt": attempt])
@@ -839,7 +929,7 @@ extension CallManager: CallManagerImpl {
     private func resendAccept(_ uuid: UUID, attempts: Int) {
         guard let cur = callInProgress, cur.uuid == uuid, cur.accepted,
               let vc = Linia2CallCenter.shared.active, !vc.closed, vc.connectedAt == nil,
-              let diag = vc.diag, !diag.has("offer") else { return }
+              let diag = vc.diag, !vc.l2OfferReceived else { return }
         // Подписка на топик восстанавливается экраном звонка — note без подписки сервер не примет.
         guard let t = Cache.tinode.getTopic(topicName: cur.topic) as? DefaultComTopic, t.attached, Cache.tinode.isConnectionAuthenticated else {
             if attempts > 0 {

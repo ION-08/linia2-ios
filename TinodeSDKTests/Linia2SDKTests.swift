@@ -577,6 +577,38 @@ final class Linia2VersionsTests: XCTestCase {
         XCTAssertFalse(L.isStaleCandidate(ufrag: nil, current: "new", previous: ["old"]))
     }
 
+    func testSameOfferIgnoresSessionVersionOnly() {
+        typealias L = Linia2CallSigLogic
+        let a = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=ice-ufrag:abcd\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        let b = a.replacingOccurrences(of: "o=- 1 2", with: "o=- 1 3")
+        XCTAssertTrue(L.sameOffer(a, a))
+        XCTAssertTrue(L.sameOffer(a, b))
+        XCTAssertFalse(L.sameOffer(a, a.replacingOccurrences(of: "abcd", with: "wxyz")))            // ICE restart
+        XCTAssertFalse(L.sameOffer(a, a + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"))                    // другие медиа
+        XCTAssertFalse(L.sameOffer("v=0\r\n", "v=0\r\ns=-\r\n"))                                // нет ufrag
+    }
+
+    func testGlareLogic() {
+        typealias G = Linia2GlareLogic
+        // Наш исходящий без seq + входящий от собеседника в том же чате — встречный.
+        XCTAssertTrue(G.isGlare(outTopic: "usrB", outFrom: "usrA", outSeq: -1, myUid: "usrA", inTopic: "usrB", inFrom: "usrB"))
+        // Сервер уже принял наш вызов (seq) — не встречный (обычное «занято»).
+        XCTAssertFalse(G.isGlare(outTopic: "usrB", outFrom: "usrA", outSeq: 12, myUid: "usrA", inTopic: "usrB", inFrom: "usrB"))
+        // Другой чат / идёт входящий (не наш исходящий) / от себя — нет.
+        XCTAssertFalse(G.isGlare(outTopic: "usrB", outFrom: "usrA", outSeq: -1, myUid: "usrA", inTopic: "usrC", inFrom: "usrC"))
+        XCTAssertFalse(G.isGlare(outTopic: "usrB", outFrom: "usrB", outSeq: -1, myUid: "usrA", inTopic: "usrB", inFrom: "usrB"))
+        XCTAssertFalse(G.isGlare(outTopic: "usrB", outFrom: "usrA", outSeq: -1, myUid: "usrA", inTopic: "usrB", inFrom: "usrA"))
+        XCTAssertFalse(G.isGlare(outTopic: "usrB", outFrom: "usrA", outSeq: -1, myUid: nil, inTopic: "usrB", inFrom: "usrB"))
+        let t0 = Date()
+        XCTAssertTrue(G.usable(stashedAt: t0, now: t0.addingTimeInterval(5)))
+        XCTAssertFalse(G.usable(stashedAt: t0, now: t0.addingTimeInterval(9)))
+        // 486 был 2 с назад в том же чате — входящий принимаем; 5 с назад или другой чат — нет.
+        XCTAssertTrue(G.mergeOnBusy(busyAt: t0, topic: "usrB", busyTopic: "usrB", now: t0.addingTimeInterval(2)))
+        XCTAssertFalse(G.mergeOnBusy(busyAt: t0, topic: "usrB", busyTopic: "usrB", now: t0.addingTimeInterval(5)))
+        XCTAssertFalse(G.mergeOnBusy(busyAt: t0, topic: "usrB", busyTopic: "usrC", now: t0.addingTimeInterval(1)))
+        XCTAssertFalse(G.mergeOnBusy(busyAt: nil, topic: "usrB", busyTopic: nil, now: t0))
+    }
+
     func testCallSigJsonRoundTrip() {
         typealias L = Linia2CallSigLogic
         let v: JSONValue = .dict(["type": .string("offer"), "sdp": .string("v=0"), "n": .int(3), "f": .bool(true), "a": .array([.double(1.5)])])

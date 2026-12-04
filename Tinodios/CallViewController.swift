@@ -1844,6 +1844,12 @@ class CallViewController: UIViewController {
     /// Начало установки соединения: «Принять» (принимающий) / «accepted» (звонящий).
     var l2ConnectStart: Date?
     var l2OfferReqs = 0
+    /// LINIA2 (next30): offer собеседника получен (Tinode или call-sig) — offer-req больше не отправляется в этом звонке.
+    /// Раньше проверялось diag.has("offer"), но события диагностики уходят на сервер пачками и удаляются из памяти —
+    /// через ~5 с «offer» пропадал, и принимающий слал offer-req посреди разговора (call_diag 04.12, сборка 1029).
+    var l2OfferReceived = false
+    /// next30 (callGlareMerge): приглашение не принято сервером (486 и др.) — надпись вместо «Соединение с сервером…».
+    var l2InviteFailText: String?
     var l2LastOfferResend = Date.distantPast
     var l2SrvAcceptSeen = false
     var l2MediaFlow = Linia2MediaFlow()
@@ -2565,6 +2571,12 @@ class CallViewController: UIViewController {
 
     /// Приглашение собеседнику (исходящий звонок).
     private func linia2SendInvite() {
+            // Автотест next30: «486 busy here» на приглашение (встречного входящего нет) — экран не должен висеть.
+            if Linia2TestHook.inviteBusy {
+                // 6 с — чтобы автотест успел увидеть экран звонка (разрешение микрофона и т. п.) до «занят».
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.l2InviteFailed(code: 486, err: nil) }
+                return
+            }
             // Send out a call invitation to the peer.
             self.topic?.publish(content: Drafty.videoCall(),
                                 withExtraHeaders:["webrtc": .string(MsgServerData.WebRTC.kStarted.rawValue),
@@ -2577,10 +2589,21 @@ class CallViewController: UIViewController {
                     DispatchQueue.main.async { self.diag?.add(["type": "invite-acked", "seq": seq]); self.stateLabel.text = self.linia2ScreenStatusText }
                     return nil
                 }
+                if Linia2CallFlags.glareMerge, let code = msg?.ctrl?.code {
+                    DispatchQueue.main.async { self.l2InviteFailed(code: code, err: nil) }
+                    return nil
+                }
                 self.handleCallClose()
                 return nil
             },
-            onFailure: UiUtils.ToastFailureHandler)
+            onFailure: { [weak self] err in
+                // next30 (callGlareMerge): «Ошибка выполнения: busy here (486)» и вечное «Соединение с сервером…» — больше нет.
+                guard Linia2CallFlags.glareMerge, let self = self else { return UiUtils.ToastFailureHandler(err: err) }
+                var code = 0
+                if case TinodeError.serverResponseError(let c, _, _) = err { code = c }
+                DispatchQueue.main.async { self.l2InviteFailed(code: code, err: err) }
+                return nil
+            })
     }
 
     /// Ответ на входящий: соединение заранее, затем accept.
@@ -2683,6 +2706,7 @@ extension CallViewController: CameraCaptureDelegate {
 
 extension CallViewController: WebRTCClientDelegate {
     func sendOffer(withDescription sdp: RTCSessionDescription) {
+        if l2MediaOK { Linia2TestProbe.callRenegoAfterMedia += 1 }
         webRTCClient.diagLocalUfrag = WebRTCClient.ufrag4(sdp.sdp)
         diag?.add(["type": "offer-sent", "seq": self.callSeqId, "ufrag": WebRTCClient.ufrag4(sdp.sdp)])
         var payload = sdp.serialize()
@@ -2880,11 +2904,16 @@ extension CallViewController: TinodeVideoCallDelegate {
         }
         guard !closed, !l2ConnectFailed else { return }
         guard l2Gate("offer", payload) else { return }
+        l2OfferReceived = true
         // LINIA2 (1025): тот же offer (тот же sdp), уже применённый, — просто переслать прежний answer.
-        if desc.sdp == l2LastRemoteOfferSdp {
+        // next30 (callNoMidCallRenego): «тот же» — и без учёта строки o= (версия сессии), ICE restart не делаем.
+        if desc.sdp == l2LastRemoteOfferSdp
+            || (Linia2CallFlags.noMidCallRenego && l2LastRemoteOfferSdp.map { Linia2CallSigLogic.sameOffer($0, desc.sdp) } == true) {
+            diag?.add(["type": "offer-dup", "ufrag": WebRTCClient.ufrag4(desc.sdp)])
             l2ResendAnswer()
             return
         }
+        if l2MediaOK { Linia2TestProbe.callRenegoAfterMedia += 1 }
         l2LastRemoteOfferSdp = desc.sdp
         l2NoteRemoteUfrag(desc.sdp)
         webRTCClient.diagRemoteUfrag = WebRTCClient.ufrag4(desc.sdp)
@@ -3291,6 +3320,7 @@ extension CallViewController {
     /// это может занять до 20 секунд», пока не пошли звук или видео (first-audio / первый кадр; без них — 5 с после
     /// ICE connected); затем таймер — от начала медиа. Плашка «Идёт звонок» — короткий linia2StatusText.
     var linia2ScreenStatusText: String {
+        if let t = l2InviteFailText { return t }
         if Linia2CallFlags.timerOnMedia { return l2StatusText }
         // LINIA2_NET (1020): «Переподключение…» — только если связь не вернулась за 3 с (короткие обрывы канала
         // сигналинга, смена маршрута LP — без мигания надписи); отображение, логика переподключения прежняя.
@@ -3309,6 +3339,7 @@ extension CallViewController {
     /// LINIA2 (1025, callTimerOnMedia): «Вызов…» → «Соединение…» → «Обмен ключами шифрования…» → «Разговор 00:01»;
     /// переподключение — «Плохая связь. Переподключение…»; 15 с без медиа — «Не удалось соединиться: нет связи».
     var l2StatusText: String {
+        if let t = l2InviteFailText { return t }
         if l2ConnectFailed { return "Не удалось соединиться: нет связи" }
         if connectionLost { return "Связь потеряна" }
         if isHeld { return "На удержании" }
@@ -4386,6 +4417,14 @@ extension CallViewController {
         guard callDirection == .outgoing, linia2Accepted, !closed, !l2ConnectFailed, !connectionLost,
               Date().timeIntervalSince(l2LastOfferResend) > 1.5 else { return }
         l2LastOfferResend = Date()
+        // LINIA2 (next30, features.callNoMidCallRenego): offer уже принят (stable), а медиа идёт / ICE соединён /
+        // переподключение уже ведёт сторож — ICE restart по offer-req не делаем (провалы звука и смена пары посреди разговора).
+        if Linia2CallFlags.noMidCallRenego, webRTCClient.signalingIsStable,
+           l2MediaOK || webRTCClient.iceIsConnected || reconnectingSince != nil || iceRestartPending {
+            diag?.add(["type": "offer-req-skip", "reason": reason, "media": l2MediaOK ? 1 : 0,
+                       "ice": webRTCClient.iceIsConnected ? 1 : 0, "rc": reconnectingSince != nil ? 1 : 0])
+            return
+        }
         if !webRTCClient.signalingIsStable, let last = l2LastOffer, let v = Linia2CallSigLogic.jsonValue(last) {
             let id = Linia2CallSigLogic.newId("offer")
             var pv = v
@@ -4424,8 +4463,13 @@ extension CallViewController {
                 sig.fetch(minInterval: 4.9)           // разговор идёт: редкая проверка
             }
         }
-        // Принимающий: offer не пришёл 3 с после «Принять» — offer-req (до 4 раз, каждые 3 с).
-        if callDirection == .incoming, let st = l2ConnectStart, !(diag?.has("offer") ?? true), l2OfferReqs < 4,
+        // Принимающий: offer не пришёл 3 с после «Принять» — offer-req (до 4 раз, каждые 3 с). Только пока offer не получен
+        // и соединения нет; после этого — больше никогда в этом звонке (next30: раньше diag.has("offer") «забывал» offer).
+        if callDirection == .incoming, l2OfferReqs < 4,
+           l2OfferReceived || l2MediaOK || webRTCClient.iceIsConnected || linia2WasConnected {
+            l2OfferReqs = 4
+        }
+        if callDirection == .incoming, let st = l2ConnectStart, !l2OfferReceived, l2OfferReqs < 4,
            Date().timeIntervalSince(st) >= Double(3 * (l2OfferReqs + 1)) {
             l2OfferReqs += 1
             diag?.add(["type": "offer-req", "n": l2OfferReqs])
@@ -4443,6 +4487,44 @@ extension CallViewController {
            Date().timeIntervalSince(since) > 1.5, Date().timeIntervalSince(l2BeepAt) >= 2 {
             l2BeepAt = Date()
             l2PlayBeep()
+        }
+    }
+
+    /// next30 (callGlareMerge): приглашение отклонено сервером. 486 — собеседник занят или встречный вызов: ждём его входящий
+    /// до ~3,5 с (CallManager примет его автоматически и закроет этот экран); нет — «Собеседник сейчас занят», закрыть через 2 с.
+    /// Другие ошибки — понятный текст и закрытие через 2 с (экран не висит на «Соединение с сервером…»).
+    func l2InviteFailed(code: Int, err: Error?) {
+        guard !closed, callSeqId <= 0 else { return }
+        diag?.add(["type": "invite-failed", "code": code])
+        L2Log.event("l2_call_invite_failed", ["code": code])
+        if code == 486, let name = topic?.name {
+            Linia2TestProbe.inviteBusy += 1
+            if Cache.callManager.linia2OutgoingBusy(topic: name) { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+                guard let self = self, !self.closed, self.callSeqId <= 0 else { return }
+                Cache.callManager.linia2GlareGiveUp(topic: name)
+                self.l2ShowInviteFailed("Собеседник сейчас занят")
+            }
+            return
+        }
+        if let e = err as? TinodeError, case .notConnected = e {
+            l2ShowInviteFailed("Нет связи с сервером")
+        } else {
+            l2ShowInviteFailed(code > 0 ? "Не удалось позвонить (\(code))" : "Не удалось позвонить")
+        }
+    }
+
+    private func l2ShowInviteFailed(_ text: String) {
+        guard !closed else { return }
+        l2InviteFailText = text
+        linia2RingbackWanted = false
+        playSoundEffect(nil)
+        stateLabel.text = text
+        UIAccessibility.post(notification: .announcement, argument: text)
+        if viewIfLoaded?.window == nil { UiUtils.showToast(message: text) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self = self, !self.closed, self.callSeqId <= 0 else { return }
+            self.handleCallClose()
         }
     }
 
@@ -4560,6 +4642,7 @@ extension CallViewController {
         let txExpected = !isMuted && !isHeld && !micDenied
         if l2MediaFlow.sample(rx: rx, tx: tx, iceConnected: webRTCClient.iceIsConnected, txExpected: txExpected) {
             l2MediaOK = true
+            Linia2TestProbe.callRenegoAfterMedia = 0
             diag?.add(["type": "media-ok", "rx": Int(rx), "tx": Int(tx),
                        "ms": l2ConnectStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1])
             linia2MediaArrived(force: true)

@@ -136,6 +136,7 @@ final class Linia2CallDiag {
     private var ended = false
     private let started = Date()
     private var acceptedAt: Date?
+    private var mediaOK = false
     /// Дополнительные поля для stats (состояние переподключения) — с главного потока.
     var stateProvider: (() -> [String: Any])?
 
@@ -172,6 +173,23 @@ final class Linia2CallDiag {
         // cam-ready, pc, gather-complete, offer-sent/answer, ice checking/connected, first-video-frame, first-audio.
         let ty = (ev["type"] as? String) ?? ""
         if acceptedAt == nil && (ty == "accepted" || ty == "accept-sent") { acceptedAt = Date() }
+        // next30: после «media-ok» — счётчики для автотестов (l2.test.state): offer-req (отправлен нами), offer-resent,
+        // ice-restart (наш или ответ на чужой), reconnect start. В спокойном разговоре все должны быть 0.
+        if ty == "media-ok" {
+            mediaOK = true
+            Linia2TestProbe.callOfferReqAfterMedia = 0
+            Linia2TestProbe.callOfferResentAfterMedia = 0
+            Linia2TestProbe.callIceRestartAfterMedia = 0
+            Linia2TestProbe.callReconnectAfterMedia = 0
+        } else if mediaOK {
+            switch ty {
+            case "offer-req": Linia2TestProbe.callOfferReqAfterMedia += 1
+            case "offer-resent": Linia2TestProbe.callOfferResentAfterMedia += 1
+            case "ice-restart": Linia2TestProbe.callIceRestartAfterMedia += 1
+            case "reconnect" where (ev["state"] as? String) == "start": Linia2TestProbe.callReconnectAfterMedia += 1
+            default: break
+            }
+        }
         if let a = acceptedAt { e["msAcc"] = Int(Date().timeIntervalSince(a) * 1000) }
         events.append(e)
         let s = seqProvider()
