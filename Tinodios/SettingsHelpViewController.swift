@@ -115,11 +115,11 @@ class SettingsHelpViewController: UITableViewController {
     }
 
     @objc func termsOfUseClicked(sender: UITapGestureRecognizer) {
-        UIApplication.shared.open(self.tosUrl)
+        Linia2Browser.open(self.tosUrl, from: self)   // LINIA2 (next30): встроенный браузер
     }
 
     @objc func privacyPolicyClicked(sender: UITapGestureRecognizer) {
-        UIApplication.shared.open(self.privacyUrl)
+        Linia2Browser.open(self.privacyUrl, from: self)
     }
 
     @objc func contactUsClicked(sender: UITapGestureRecognizer) {

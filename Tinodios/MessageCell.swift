@@ -49,6 +49,8 @@ class MessageCell: UICollectionViewCell {
 
     var seqId: Int = 0
     var isDeleted: Bool = false
+    /// LINIA2 (next30): ссылка под пальцем при последнем долгом нажатии (меню ссылки).
+    var linia2LongPressURL: URL?
     var timeStamp: Date? = nil
 
     // Player for audio messages.
@@ -233,6 +235,10 @@ class MessageCell: UICollectionViewCell {
     /// Handle tap gesture on contentView and its subviews.
     func handleTapGesture(_ gesture: UIGestureRecognizer) {
         if gesture.isKind(of: UILongPressGestureRecognizer.self) {
+            // LINIA2 (next30): ссылка под пальцем — для пунктов меню ссылки.
+            let at = gesture.location(in: self)
+            linia2LongPressURL = content.frame.contains(convert(at, to: containerView))
+                ? content.getURLForTap(convert(at, to: content)) : nil
             delegate?.didLongTap(in: self)
             return
         }
