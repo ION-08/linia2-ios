@@ -291,6 +291,9 @@ class MessageViewController: UIViewController {
     lazy var l2FeedFast: Bool = Linia2FeedFast.enabled
     /// LINIA2 (1028, features.feedFast2): автоподгрузка истории за ~3 экрана до верха (вместе с feedFast).
     lazy var l2FeedFast2: Bool = l2FeedFast   // 1028: тот же ключ features.feedFastV2
+    /// Автоподгрузка истории за ~3 экрана до верха — отдельный выключатель features.feedAutoPrev (по умолчанию вкл.),
+    /// в автотестах -l2-feature-off=feedAutoPrev.
+    lazy var l2AutoPrev: Bool = l2FeedFast2 && Linia2Config.shared.feature("feedAutoPrev", default: true)
     var l2AutoLoadAt = Date.distantPast
     var l2AutoLoadFirstSeq = 0
     /// Тема, в которой отформатирован текст сообщений (cachedContent хранит цвета).
@@ -1558,11 +1561,11 @@ extension MessageViewController: UICollectionViewDelegate {
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         Linia2FeedFast.note("drag:end,off=\(Int(scrollView.contentOffset.y)),h=\(Int(scrollView.contentSize.height))")
-        if l2FeedFast2 && !decelerate { l2MaybeAutoLoadOlder(scrollView) }
+        if l2AutoPrev && !decelerate { l2MaybeAutoLoadOlder(scrollView) }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if l2FeedFast2 { l2MaybeAutoLoadOlder(scrollView) }
+        if l2AutoPrev { l2MaybeAutoLoadOlder(scrollView) }
     }
 
     /// LINIA2: кружок ушёл за экран — стоп (если он не переехал в новую ячейку того же сообщения).
