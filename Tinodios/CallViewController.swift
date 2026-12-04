@@ -2577,12 +2577,28 @@ class CallViewController: UIViewController {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.l2InviteFailed(code: 486, err: nil) }
                 return
             }
+            // next30 (callGlareMerge): сервер не ответил на приглашение за 20 с (публикация «повисла») — не держать
+            // «Соединение с сервером…» бесконечно: понятный текст и закрытие экрана.
+            if Linia2CallFlags.glareMerge {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                    guard let self = self, !self.closed, self.callSeqId <= 0, self.l2InviteFailText == nil else { return }
+                    self.diag?.add(["type": "invite-timeout", "auth": Cache.tinode.isConnectionAuthenticated ? 1 : 0])
+                    L2Log.event("l2_call_invite_failed", ["code": -1])
+                    self.l2ShowInviteFailed("Не удалось позвонить: сервер не ответил")
+                }
+            }
             // Send out a call invitation to the peer.
             self.topic?.publish(content: Drafty.videoCall(),
                                 withExtraHeaders:["webrtc": .string(MsgServerData.WebRTC.kStarted.rawValue),
                                                   "aonly": .bool(self.isAudioOnlyCall)]).then(onSuccess: { msg in
                 guard let ctrl = msg?.ctrl else { return nil }
                 if ctrl.code < 300, let seq = ctrl.getIntParam(for: "seq"), seq > 0 {
+                    // next30 (callGlareMerge): ответ сервера пришёл после того, как экран уже закрыт (ожидание
+                    // приглашения истекло) — звонок на сервере есть, а нас нет: сразу отбой, чтобы у собеседника не звонило.
+                    if Linia2CallFlags.glareMerge && self.closed {
+                        self.topic?.videoCall(event: "hang-up", seq: seq)
+                        return nil
+                    }
                     // All good. Register the call.
                     self.callSeqId = seq
                     Cache.callManager.updateOutgoingCall(withNewSeqId: seq)
@@ -4514,7 +4530,7 @@ extension CallViewController {
         }
     }
 
-    private func l2ShowInviteFailed(_ text: String) {
+    func l2ShowInviteFailed(_ text: String) {
         guard !closed else { return }
         l2InviteFailText = text
         linia2RingbackWanted = false
