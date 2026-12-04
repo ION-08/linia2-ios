@@ -173,17 +173,33 @@ extension ChatListViewController {
     }
 
     /// Прокрутка: потянули за верх достаточно — отметка (лёгкая отдача), раскроется при отпускании.
+    /// Как в Telegram: строка раскрывается уже во время потягивания, как только пройден порог (и при отпускании — запасной путь).
     func linia2ArchiveDidScroll(_ sv: UIScrollView) {
+        if sv.isDragging { linia2ArchiveMaxPull = max(linia2ArchiveMaxPull, -linia2VisibleTop) }
         guard L2ArchiveTG.on, linia2ArchiveShown, !L2ArchiveTG.revealed, sv.isDragging else { linia2ArchivePullArmed = false; return }
         linia2ArchivePullArmed = -linia2VisibleTop >= L2ArchiveTG.pullThreshold
+        if linia2ArchivePullArmed {
+            linia2SetArchiveRevealed(true, animated: true)
+            linia2ArchiveProbe("pull")
+        }
+    }
+
+    /// Автотест (-l2-uitest): состояние строки «Архив» — в accessibilityValue таблицы (в сообщении о падении теста).
+    func linia2ArchiveProbe(_ ev: String) {
+        guard Linia2TestHook.enabled else { return }
+        tableView.accessibilityValue = "arch on=\(L2ArchiveTG.on) shown=\(linia2ArchiveShown) rev=\(L2ArchiveTG.revealed) " +
+            "hidden=\(linia2ArchiveRow?.isHidden ?? true) inHdr=\(linia2ArchiveRow?.superview != nil) maxPull=\(Int(linia2ArchiveMaxPull)) " +
+            "top=\(Int(linia2VisibleTop)) bounce=\(tableView.alwaysBounceVertical) ev=\(ev)"
     }
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        linia2ArchiveMaxPull = 0
         guard L2ArchiveTG.on, let r = linia2ArchiveRow, linia2ArchiveShown, !r.isHidden else { linia2ArchiveDragFromVisible = false; return }
         linia2ArchiveDragFromVisible = r.convert(r.bounds, to: scrollView).maxY > linia2VisibleTop + 1
     }
 
     override func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        defer { linia2ArchiveProbe("end") }
         guard L2ArchiveTG.on, linia2ArchiveShown, let r = linia2ArchiveRow else { return }
         if !L2ArchiveTG.revealed || r.isHidden {
             if -linia2VisibleTop >= L2ArchiveTG.pullThreshold { linia2SetArchiveRevealed(true, animated: true) }

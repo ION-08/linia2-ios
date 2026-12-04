@@ -47,6 +47,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     // LINIA2 (next30, «Архив» как в Telegram): потянули за верх достаточно / жест начался с видимой строкой «Архив».
     var linia2ArchivePullArmed = false { didSet { if linia2ArchivePullArmed && !oldValue { L2.haptic() } } }
     var linia2ArchiveDragFromVisible = false
+    var linia2ArchiveMaxPull: CGFloat = 0
     var linia2Sorting = false
 
     private func setup() {

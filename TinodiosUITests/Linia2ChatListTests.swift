@@ -267,8 +267,8 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
     private func pullListDown() {
         scrollListToTop()
         let t = app.tables.firstMatch
-        let from = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        let to = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+        let from = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        let to = t.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98))
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         sleep(1)
     }
@@ -288,6 +288,16 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         if e.exists { screenshot("ВИДНО-" + what); XCTFail("\(what): элемент ещё виден") }
     }
 
+    /// Строка «Архив» появилась после потягивания; нет — в сообщении состояние из приложения (accessibilityValue таблицы).
+    @discardableResult
+    private func waitArchiveRow(_ what: String) -> XCUIElement {
+        if !archiveRow.waitForExistence(timeout: 6) {
+            screenshot("НЕ НАЙДЕНО-" + what)
+            XCTFail("Не появился элемент: \(what) [\((app.tables.firstMatch.value as? String) ?? "-")]")
+        }
+        return archiveRow
+    }
+
     /// Строка «Архив» видна целиком: под шапкой «Чаты»/поиском, над списком, в пределах экрана, нужной высоты.
     private func checkArchiveRowLook(_ arch: XCUIElement) {
         let f = arch.frame, screen = app.windows.firstMatch.frame
@@ -299,7 +309,25 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         if first.exists { XCTAssertLessThanOrEqual(f.maxY, first.frame.minY + 1, "«Архив» не над списком: \(f) / \(first.frame)") }
     }
 
+    /// Упал посреди теста — вернуть «Собеседник CI» из архива через приложение (иначе следующие тесты не найдут строку:
+    /// сброс на сервере в openList локальную отметку архива не снимает).
+    private func restoreFromArchiveIfNeeded() {
+        guard app.state == .runningForeground, !row(bName).exists else { return }
+        for _ in 0..<3 where app.navigationBars.buttons.firstMatch.exists && !archiveRow.exists && !row(cName).exists { app.navigationBars.buttons.firstMatch.tap(); sleep(1) }
+        if !archiveRow.exists { pullListDown() }
+        guard archiveRow.exists else { return }
+        archiveRow.tap()
+        let r = row(bName)
+        guard r.waitForExistence(timeout: 8) else { return }
+        swipe(r, right: false)
+        let b = swipeButton("Вернуть")
+        if b.waitForExistence(timeout: 3) { b.tap() }
+        sleep(2)
+        if app.navigationBars.buttons.firstMatch.exists { app.navigationBars.buttons.firstMatch.tap() }
+    }
+
     func testCL2_ArchiveRowAndBack() {
+        addTeardownBlock { [weak self] in self?.restoreFromArchiveIfNeeded() }
         openList()
         // пустой архив — строки нет и потягиванием не появляется
         XCTAssertFalse(archiveRow.exists, "архив пуст, а строка «Архив» есть")
@@ -315,7 +343,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         screenshot("chatlist-archive-hidden")
         // …потянули вниз за верх — раскрылась и осталась
         pullListDown()
-        let arch = wait(archiveRow, "строка «Архив» после потягивания вниз", timeout: 6)
+        let arch = waitArchiveRow("строка «Архив» после потягивания вниз")
         sleep(1)
         XCTAssertTrue(arch.exists, "строка «Архив» снова свернулась сама")
         XCTAssertTrue(arch.label.contains(bName), "в строке «Архив» нет имени: \(arch.label)")
@@ -335,7 +363,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         screenshot("chatlist-archive-swiped-up")
         // снова потянули — видна; свайп влево по ней → «Скрыть»
         pullListDown()
-        let arch2 = wait(archiveRow, "строка «Архив» после второго потягивания", timeout: 6)
+        let arch2 = waitArchiveRow("строка «Архив» после второго потягивания")
         let from = arch2.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
         let to = arch2.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
         from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0.1)
@@ -346,7 +374,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
         waitGone(archiveRow, "строка «Архив» после «Скрыть»")
         // вернуть чат из архива (через раскрытую строку)
         pullListDown()
-        wait(archiveRow, "строка «Архив» перед возвратом чата", timeout: 6).tap()
+        waitArchiveRow("строка «Архив» перед возвратом чата").tap()
         let r2 = wait(row(bName), "«\(bName)» в архиве (2)", timeout: 10)
         _ = r
         swipe(r2, right: false)
@@ -364,6 +392,7 @@ final class TinodiosUITestsChatList: Linia2CallTestBase {
 
     /// features.archiveRowTG=false — прежнее поведение: строка «Архив» видна сразу после архивирования.
     func testCL2b_ArchiveRowFlagOff() {
+        addTeardownBlock { [weak self] in self?.restoreFromArchiveIfNeeded() }
         app.launchArguments += ["-l2-feature-off=archiveRowTG"]
         openList()
         swipe(row(bName), right: false, full: true)

@@ -16,6 +16,7 @@ extension ChatListViewController: UITextFieldDelegate {
         tableView.separatorInset = UIEdgeInsets(top: 0, left: 90, bottom: 0, right: 20)   // Дизайн: от начала имени (аватар 20+56+14)
         tableView.rowHeight = 88
         tableView.keyboardDismissMode = .onDrag
+        tableView.alwaysBounceVertical = true   // короткий список тоже тянется вниз (строка «Архив» как в Telegram)
         tableView.contentInset.bottom = Linia2TabBarController.reservedBottom + 20
         tableView.verticalScrollIndicatorInsets.bottom = Linia2TabBarController.reservedBottom
         linia2InstallHeader()
