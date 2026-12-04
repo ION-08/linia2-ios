@@ -1527,7 +1527,6 @@ extension MessageViewController: ForwardToDelegate {
 
 extension MessageViewController: UICollectionViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if l2FeedFast2 { l2MaybeAutoLoadOlder(scrollView) }
         Linia2ScrollHitch.shared.didScroll(scrollView, "feed")   // LINIA2 (1027): hitch прокрутки ленты
         let isHidden = scrollView.contentOffset.y + scrollView.frame.size.height + 40 >= scrollView.contentSize.height
         if self.goToLatestButton.isHidden != isHidden {
@@ -1538,9 +1537,10 @@ extension MessageViewController: UICollectionViewDelegate {
     }
 
     /// feedFast2: до верха ленты меньше ~3 экранов — подгрузить старые заранее (как Telegram), без «потяни».
-    /// Защита от повторов: не чаще раза в секунду; та же первая seq без результата — не раньше чем через 5 с.
+    /// Запускается, когда прокрутка остановилась (палец отпущен без инерции / инерция закончилась): вставка сверху
+    /// не мешает идущей прокрутке. Защита от повторов: не чаще раза в секунду; та же первая seq — не раньше чем через 5 с.
     func l2MaybeAutoLoadOlder(_ sv: UIScrollView) {
-        guard sv.isDragging || sv.isDecelerating, sv.frame.height > 0,
+        guard sv.frame.height > 0,
               sv.contentOffset.y < sv.frame.height * 3,
               let first = messages.first?.seqId, first > 1, first < 2_000_000_000 else { return }
         let now = Date()
@@ -1558,6 +1558,11 @@ extension MessageViewController: UICollectionViewDelegate {
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         Linia2FeedFast.note("drag:end,off=\(Int(scrollView.contentOffset.y)),h=\(Int(scrollView.contentSize.height))")
+        if l2FeedFast2 && !decelerate { l2MaybeAutoLoadOlder(scrollView) }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if l2FeedFast2 { l2MaybeAutoLoadOlder(scrollView) }
     }
 
     /// LINIA2: кружок ушёл за экран — стоп (если он не переехал в новую ячейку того же сообщения).
