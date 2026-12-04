@@ -104,6 +104,8 @@ class Linia2CallTestBase: XCTestCase {
             if tab("l2.tab.chats").exists || app.buttons["l2.welcome.login"].exists { break }
             usleep(300_000)
         }
+        // Экран PIN может появиться поверх уже видимых вкладок (rel30: «failed to scroll to visible l2.tab.chats»).
+        if app.staticTexts["Введите PIN-код"].waitForExistence(timeout: 2) { enterPin(); _ = tab("l2.tab.chats").waitForExistence(timeout: 20) }
         if tab("l2.tab.chats").exists {
             if currentLogin() == login { tab("l2.tab.chats").tap(); sleep(1); return }
             logout()
@@ -786,11 +788,27 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         app.launchArguments += ["-l2-feature-on=callPipVideo"]
         ensureLoggedIn(requireEnv("L2_LOGIN"), requireEnv("L2_PASSWORD"))
         openChat(with: peerName)
-        startCall(video: true)
-        let state = any("l2.call.state")
         let talking = NSPredicate(format: "label BEGINSWITH 'Разговор' OR label BEGINSWITH 'Идёт звонок' OR label BEGINSWITH 'Плохая связь' OR label BEGINSWITH 'У собеседника'")
-        expectation(for: talking, evaluatedWith: state)
-        waitForExpectations(timeout: 90)
+        // Веб-собеседник иногда ещё не готов / приглашение не дошло (rel30: 90 с «Соединение с сервером…», у веба звонка не было) —
+        // до 2 попыток набора, как dial() в Linia2CallTests.
+        var reached = false
+        for attempt in 1...2 where !reached {
+            startCall(video: true)
+            let end = Date().addingTimeInterval(attempt == 1 ? 60 : 90)
+            while Date() < end && any("l2.call.state").exists && !talking.evaluate(with: any("l2.call.state")) { usleep(500_000) }
+            reached = any("l2.call.state").exists && talking.evaluate(with: any("l2.call.state"))
+            if !reached {
+                note("видеозвонок, попытка \(attempt): не соединилось (\(callStateLabel))")
+                screenshot("no-talk-\(attempt)")
+                if any("l2.call.hangup").exists { any("l2.call.hangup").tap() }
+                assertCallClosed("видеозвонок (попытка \(attempt))", timeout: 15)
+                sleep(10)
+            }
+        }
+        XCTAssertTrue(reached, "видеозвонок: не соединилось за 2 попытки")
+        guard reached else { return }
+        let talkStart = Date()
+        let state = any("l2.call.state")
         // Видео собеседника пошло, окно PiP подготовлено.
         let s0 = waitPip("до сворачивания", timeout: 30) { ($0["rvf"] ?? 0) > 10 && (($0["n"] ?? 0) == 1 || $0["ok"] == 0) }
         XCTAssertEqual(s0["v2"], 1, "PiP v2 не включён (features.callPipVideo)")
@@ -802,9 +820,13 @@ final class TinodiosUITestsZPiPVideo: Linia2CallTestBase {
         XCTAssertGreaterThan(s0["rvf"] ?? 0, 10, "нет кадров видео собеседника до сворачивания")
         screenshot("pip-before")
         // next30: 30 с разговора без offer-req / offer-resent / ICE restart / переподключения.
-        let talkEnd = Date().addingTimeInterval(35)
-        while (connectedSeconds() ?? 0) < 30 && Date() < talkEnd { sleep(1) }
-        XCTAssertGreaterThanOrEqual(connectedSeconds() ?? 0, 30, "видеозвонок: нет 30 с разговора (\(callStateLabel))")
+        // Время разговора — по часам теста (надпись «У собеседника плохая связь…» таймера не содержит).
+        while Date().timeIntervalSince(talkStart) < 31 {
+            XCTAssertTrue(any("l2.call.hangup").exists, "видеозвонок оборвался до 30 с разговора (\(callStateLabel))")
+            if !any("l2.call.hangup").exists { return }
+            sleep(2)
+        }
+        note("видеозвонок через 30 с: \(callStateLabel)")
         assertNoMidCallRenego("iOS → веб (видео, PiP)", renego: false)
 
         XCUIDevice.shared.press(.home)
