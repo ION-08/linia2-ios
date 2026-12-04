@@ -577,6 +577,17 @@ final class Linia2VersionsTests: XCTestCase {
         XCTAssertFalse(L.isStaleCandidate(ufrag: nil, current: "new", previous: ["old"]))
     }
 
+    func testSameOfferIgnoresSessionVersionOnly() {
+        typealias L = Linia2CallSigLogic
+        let a = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\na=ice-ufrag:abcd\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        let b = a.replacingOccurrences(of: "o=- 1 2", with: "o=- 1 3")
+        XCTAssertTrue(L.sameOffer(a, a))
+        XCTAssertTrue(L.sameOffer(a, b))
+        XCTAssertFalse(L.sameOffer(a, a.replacingOccurrences(of: "abcd", with: "wxyz")))            // ICE restart
+        XCTAssertFalse(L.sameOffer(a, a + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"))                    // другие медиа
+        XCTAssertFalse(L.sameOffer("v=0\r\n", "v=0\r\ns=-\r\n"))                                // нет ufrag
+    }
+
     func testCallSigJsonRoundTrip() {
         typealias L = Linia2CallSigLogic
         let v: JSONValue = .dict(["type": .string("offer"), "sdp": .string("v=0"), "n": .int(3), "f": .bool(true), "a": .array([.double(1.5)])])

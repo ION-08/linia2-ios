@@ -816,7 +816,7 @@ extension CallManager: CallManagerImpl {
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             guard let cur = self.callInProgress, cur.uuid == uuid, cur.accepted,
                   let vc = Linia2CallCenter.shared.active, !vc.closed, vc.connectedAt == nil,
-                  let diag = vc.diag, diag.has("accept-sent"), !diag.has("offer") else { return }
+                  let diag = vc.diag, diag.has("accept-sent"), !vc.l2OfferReceived else { return }
             Cache.log.info("CallManager: no offer %d s after accept — reconnecting signaling", 6 * (attempt + 1))
             L2Log.event("l2_call_no_offer", ["attempt": attempt])
             diag.add(["type": "no-offer", "attempt": attempt])
@@ -839,7 +839,7 @@ extension CallManager: CallManagerImpl {
     private func resendAccept(_ uuid: UUID, attempts: Int) {
         guard let cur = callInProgress, cur.uuid == uuid, cur.accepted,
               let vc = Linia2CallCenter.shared.active, !vc.closed, vc.connectedAt == nil,
-              let diag = vc.diag, !diag.has("offer") else { return }
+              let diag = vc.diag, !vc.l2OfferReceived else { return }
         // Подписка на топик восстанавливается экраном звонка — note без подписки сервер не примет.
         guard let t = Cache.tinode.getTopic(topicName: cur.topic) as? DefaultComTopic, t.attached, Cache.tinode.isConnectionAuthenticated else {
             if attempts > 0 {

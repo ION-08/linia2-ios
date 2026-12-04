@@ -1599,6 +1599,10 @@ final class TinodiosUITestsZCallSig: Linia2CallTestBase {
         waitForExpectations(timeout: 90)
         sleep(5)
         screenshot("call-sig-lp-connected")
+        // next30: 30 с разговора — без offer-req/ICE restart после соединения (звонящий не пересогласует по offer-req).
+        sleep(25)
+        XCTAssertNotNil(connectedSeconds(), "звонок оборвался: \(callStateLabel)")
+        assertNoMidCallRenego("iOS → веб (call-sig, long-polling)")
         any("l2.call.hangup").tap()
         sleep(3)
         XCTAssertEqual(app.state, .runningForeground, "вылет после звонка")

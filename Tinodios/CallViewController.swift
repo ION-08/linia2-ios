@@ -1844,6 +1844,10 @@ class CallViewController: UIViewController {
     /// Начало установки соединения: «Принять» (принимающий) / «accepted» (звонящий).
     var l2ConnectStart: Date?
     var l2OfferReqs = 0
+    /// LINIA2 (next30): offer собеседника получен (Tinode или call-sig) — offer-req больше не отправляется в этом звонке.
+    /// Раньше проверялось diag.has("offer"), но события диагностики уходят на сервер пачками и удаляются из памяти —
+    /// через ~5 с «offer» пропадал, и принимающий слал offer-req посреди разговора (call_diag 04.12, сборка 1029).
+    var l2OfferReceived = false
     var l2LastOfferResend = Date.distantPast
     var l2SrvAcceptSeen = false
     var l2MediaFlow = Linia2MediaFlow()
@@ -2683,6 +2687,7 @@ extension CallViewController: CameraCaptureDelegate {
 
 extension CallViewController: WebRTCClientDelegate {
     func sendOffer(withDescription sdp: RTCSessionDescription) {
+        if l2MediaOK { Linia2TestProbe.callRenegoAfterMedia += 1 }
         webRTCClient.diagLocalUfrag = WebRTCClient.ufrag4(sdp.sdp)
         diag?.add(["type": "offer-sent", "seq": self.callSeqId, "ufrag": WebRTCClient.ufrag4(sdp.sdp)])
         var payload = sdp.serialize()
@@ -2880,11 +2885,16 @@ extension CallViewController: TinodeVideoCallDelegate {
         }
         guard !closed, !l2ConnectFailed else { return }
         guard l2Gate("offer", payload) else { return }
+        l2OfferReceived = true
         // LINIA2 (1025): тот же offer (тот же sdp), уже применённый, — просто переслать прежний answer.
-        if desc.sdp == l2LastRemoteOfferSdp {
+        // next30 (callNoMidCallRenego): «тот же» — и без учёта строки o= (версия сессии), ICE restart не делаем.
+        if desc.sdp == l2LastRemoteOfferSdp
+            || (Linia2CallFlags.noMidCallRenego && l2LastRemoteOfferSdp.map { Linia2CallSigLogic.sameOffer($0, desc.sdp) } == true) {
+            diag?.add(["type": "offer-dup", "ufrag": WebRTCClient.ufrag4(desc.sdp)])
             l2ResendAnswer()
             return
         }
+        if l2MediaOK { Linia2TestProbe.callRenegoAfterMedia += 1 }
         l2LastRemoteOfferSdp = desc.sdp
         l2NoteRemoteUfrag(desc.sdp)
         webRTCClient.diagRemoteUfrag = WebRTCClient.ufrag4(desc.sdp)
@@ -4386,6 +4396,14 @@ extension CallViewController {
         guard callDirection == .outgoing, linia2Accepted, !closed, !l2ConnectFailed, !connectionLost,
               Date().timeIntervalSince(l2LastOfferResend) > 1.5 else { return }
         l2LastOfferResend = Date()
+        // LINIA2 (next30, features.callNoMidCallRenego): offer уже принят (stable), а медиа идёт / ICE соединён /
+        // переподключение уже ведёт сторож — ICE restart по offer-req не делаем (провалы звука и смена пары посреди разговора).
+        if Linia2CallFlags.noMidCallRenego, webRTCClient.signalingIsStable,
+           l2MediaOK || webRTCClient.iceIsConnected || reconnectingSince != nil || iceRestartPending {
+            diag?.add(["type": "offer-req-skip", "reason": reason, "media": l2MediaOK ? 1 : 0,
+                       "ice": webRTCClient.iceIsConnected ? 1 : 0, "rc": reconnectingSince != nil ? 1 : 0])
+            return
+        }
         if !webRTCClient.signalingIsStable, let last = l2LastOffer, let v = Linia2CallSigLogic.jsonValue(last) {
             let id = Linia2CallSigLogic.newId("offer")
             var pv = v
@@ -4424,10 +4442,16 @@ extension CallViewController {
                 sig.fetch(minInterval: 4.9)           // разговор идёт: редкая проверка
             }
         }
-        // Принимающий: offer не пришёл 3 с после «Принять» — offer-req (до 4 раз, каждые 3 с).
-        if callDirection == .incoming, let st = l2ConnectStart, !(diag?.has("offer") ?? true), l2OfferReqs < 4,
+        // Принимающий: offer не пришёл 3 с после «Принять» — offer-req (до 4 раз, каждые 3 с). Только пока offer не получен
+        // и соединения нет; после этого — больше никогда в этом звонке (next30: раньше diag.has("offer") «забывал» offer).
+        if callDirection == .incoming, l2OfferReqs < 4,
+           l2OfferReceived || l2MediaOK || webRTCClient.iceIsConnected || linia2WasConnected {
+            l2OfferReqs = 4
+        }
+        if callDirection == .incoming, let st = l2ConnectStart, !l2OfferReceived, l2OfferReqs < 4,
            Date().timeIntervalSince(st) >= Double(3 * (l2OfferReqs + 1)) {
             l2OfferReqs += 1
+            if l2MediaOK { Linia2TestProbe.callOfferReqAfterMedia += 1 }
             diag?.add(["type": "offer-req", "n": l2OfferReqs])
             topic?.videoCall(event: "linia2-offer-req", seq: callSeqId, payload: nil)
             l2SendSig(kind: "offer-req", id: Linia2CallSigLogic.newId("offer-req"), payload: .dict([:]), remember: false)
@@ -4560,6 +4584,8 @@ extension CallViewController {
         let txExpected = !isMuted && !isHeld && !micDenied
         if l2MediaFlow.sample(rx: rx, tx: tx, iceConnected: webRTCClient.iceIsConnected, txExpected: txExpected) {
             l2MediaOK = true
+            Linia2TestProbe.callOfferReqAfterMedia = 0
+            Linia2TestProbe.callRenegoAfterMedia = 0
             diag?.add(["type": "media-ok", "rx": Int(rx), "tx": Int(tx),
                        "ms": l2ConnectStart.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1])
             linia2MediaArrived(force: true)

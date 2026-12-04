@@ -450,4 +450,8 @@ enum Linia2TestProbe {
     static var bgAnswers = 0
     // Событий пути сети тестом «шторм смены сети» (L2_TEST_PATH_STORM).
     static var pathEvents = 0
+    // next30: после «media-ok» текущего звонка — отправленных offer-req (должно быть 0) и пересогласований
+    // (наш offer / применённый новый offer собеседника; без сбоев сети должно быть 0).
+    static var callOfferReqAfterMedia = 0
+    static var callRenegoAfterMedia = 0
 }

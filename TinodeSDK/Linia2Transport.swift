@@ -1038,6 +1038,18 @@ public enum Linia2CallSigLogic {
         return nil
     }
 
+    /// next30: тот же offer повторно — SDP совпадает без учёта строки «o=» (версия сессии меняется при повторном
+    /// createOffer) и с тем же ufrag. Другой ufrag (ICE restart) или другие медиа — не тот же.
+    public static func sameOffer(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        guard let ua = sdpUfrag(a), ua == sdpUfrag(b) else { return false }
+        func norm(_ s: String) -> [String] {
+            s.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !$0.hasPrefix("o=") }
+        }
+        return norm(a) == norm(b)
+    }
+
     /// Кандидат прошлого ICE (ufrag одного из прежних описаний собеседника, не текущего) — отбросить.
     public static func isStaleCandidate(ufrag: String?, current: String?, previous: Set<String>) -> Bool {
         guard let u = ufrag, !u.isEmpty else { return false }

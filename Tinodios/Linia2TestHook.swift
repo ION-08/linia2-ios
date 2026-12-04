@@ -349,6 +349,7 @@ enum Linia2TestHook {
             ("eng", Linia2TestProbe.callEngine), ("nbg", Linia2TestProbe.nativeBg), ("wsw", Linia2TestProbe.webSwitches),
             ("wswice", Linia2TestProbe.webSwitchIceMs), ("bga", Linia2TestProbe.bgAnswers), ("pstorm", Linia2TestProbe.pathEvents),
             ("tr", Linia2Transports.shared.testCode),
+            ("coreq", Linia2TestProbe.callOfferReqAfterMedia), ("creneg", Linia2TestProbe.callRenegoAfterMedia),
             ("queued", c["queued"] ?? -1), ("oldf", wiped ? oldFiles().count : -1),
             ("copyrows", copy["rows"] ?? -1), ("copyplain", copy["plain"] ?? -1), ("copyread", copy["read"] ?? -1),
         ]

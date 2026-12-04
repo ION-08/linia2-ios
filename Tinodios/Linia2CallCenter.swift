@@ -803,6 +803,9 @@ enum Linia2CallFlags {
     static var timerOnMedia: Bool { f("callTimerOnMedia", true) }
     /// Старое поведение 1024: нет offer 6 с после accept — переподключить сигнализацию (по умолчанию выключено).
     static var noOfferReconnect: Bool { f("callNoOfferReconnect", false) }
+    /// next30: без пересогласования посреди разговора — offer-req при stable и идущем медиа / ICE connected не вызывает
+    /// ICE restart; повтор того же offer (с точностью до строки o=) — прежний answer. ICE restart — только сторож/переподключение.
+    static var noMidCallRenego: Bool { f("callNoMidCallRenego", true) }
     static var audioWatchdog: Bool { f("callAudioWatchdog", true) }
     static var badRttMs: Double { max(100, n("callBadNetRttMs") ?? 400) }
     static var badLossPct: Double { max(1, n("callBadNetLossPct") ?? 5) }

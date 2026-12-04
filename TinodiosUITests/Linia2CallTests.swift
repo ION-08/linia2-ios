@@ -363,6 +363,18 @@ class Linia2CallTestBase: XCTestCase {
         return out
     }
 
+    /// next30 (баг 1029, call_diag 04.12): после «media-ok» за время разговора — ни одного offer-req и ни одного
+    /// пересогласования (наш offer / новый offer собеседника = ICE restart). Счётчики coreq/creneg — l2.test.state.
+    func assertNoMidCallRenego(_ what: String) {
+        let h = callHook(what)
+        guard let req = h["coreq"], let neg = h["creneg"] else {
+            XCTFail("\(what): нет счётчиков coreq/creneg в l2.test.state"); return
+        }
+        print("L2-RENEGO \(what): coreq=\(req) creneg=\(neg)")
+        XCTAssertEqual(req, 0, "\(what): offer-req после соединения (\(req))")
+        XCTAssertEqual(neg, 0, "\(what): пересогласование/ICE restart посреди разговора (\(neg))")
+    }
+
     func assertCallClosed(_ what: String, timeout: TimeInterval) {
         let end = Date().addingTimeInterval(timeout)
         while any("l2.call.hangup").exists && Date() < end { usleep(500_000) }
@@ -411,6 +423,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         openChat(with: name)
         guard dial(video: video, what) else { return }
         holdConnected(what)
+        if !video { assertNoMidCallRenego(what) }
         toggleMicAndCamera(what)
         hangUp(what)
         assertInCallLog(name: name, video: video, what)
@@ -421,6 +434,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         tab("l2.tab.chats").tap()
         acceptIncoming(timeout: 600)
         holdConnected(what)
+        if !video { assertNoMidCallRenego(what) }
         toggleMicAndCamera(what)
         hangUp(what)
         assertInCallLog(name: name, video: video, what)
@@ -509,6 +523,7 @@ final class Linia2CallTests: Linia2CallTestBase {
         // 1025: таймер — только после двух замеров роста аудиобайт в обе стороны (+~2 с к прежним 6 с).
         if let dt = dt { XCTAssertLessThanOrEqual(dt, 8.0, "\(what): звук в обе стороны только через \(String(format: "%.1f", dt)) с после ответа") }
         holdConnected(what)
+        assertNoMidCallRenego(what)
         hangUp(what)
         assertInCallLog(name: peerName, video: false, what)
         XCTAssertEqual(app.state, .runningForeground, "\(what): вылет")
@@ -612,6 +627,7 @@ final class Linia2CallPeerTests: Linia2CallTestBase {
         tab("l2.tab.chats").tap()
         acceptIncoming(timeout: 900)
         holdConnected(what)
+        assertNoMidCallRenego(what)
         toggleMicAndCamera(what)
         // Трубку кладёт звонящий (A) — ждём завершения у себя.
         assertCallClosed(what, timeout: 120)
