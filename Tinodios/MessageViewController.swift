@@ -293,7 +293,7 @@ class MessageViewController: UIViewController {
     lazy var l2FeedFast2: Bool = l2FeedFast   // 1028: тот же ключ features.feedFastV2
     /// Автоподгрузка истории за ~3 экрана до верха — отдельный выключатель features.feedAutoPrev (по умолчанию вкл.),
     /// в автотестах -l2-feature-off=feedAutoPrev.
-    lazy var l2AutoPrev: Bool = l2FeedFast2 && Linia2Config.shared.feature("feedAutoPrev", default: true)
+    lazy var l2AutoPrev: Bool = l2FeedFast2 && Linia2Config.shared.feature("feedAutoPrev", default: false)
     var l2AutoLoadAt = Date.distantPast
     var l2AutoLoadFirstSeq = 0
     /// Тема, в которой отформатирован текст сообщений (cachedContent хранит цвета).
