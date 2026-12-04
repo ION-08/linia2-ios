@@ -611,7 +611,6 @@ extension MessageViewController {
     @objc func linia2CopyLink(sender: UIMenuController) {
         guard let url = Linia2Browser.menuURL else { return }
         Linia2Browser.menuURL = nil
-        UIPasteboard.general.url = url
         UIPasteboard.general.string = url.absoluteString
         UiUtils.showToast(message: "Ссылка скопирована", level: .info)
     }

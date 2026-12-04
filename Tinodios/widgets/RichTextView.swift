@@ -84,6 +84,28 @@ class RichTextView: UITextView {
 
     // MARK: public methods
 
+    /// LINIA2 (next30): ссылка под точкой через UITextInput (не зависит от TextKit 1/2; getURLForTap на
+    /// iOS 17/18 для текста сообщения ссылку не находил). nil — точка не на ссылке.
+    public func linia2LinkAt(_ location: CGPoint) -> URL? {
+        guard let text = attributedText, text.length > 0, let pos = closestPosition(to: location) else { return nil }
+        let base = offset(from: beginningOfDocument, to: pos)
+        for off in [base, base - 1] where off >= 0 && off < text.length {
+            guard let start = position(from: beginningOfDocument, offset: off),
+                  let end = position(from: start, offset: 1),
+                  let r = textRange(from: start, to: end) else { continue }
+            // Точка — на самом символе (с запасом под палец), а не в пустом месте строки.
+            let hit = selectionRects(for: r).contains { $0.rect.insetBy(dx: -4, dy: -4).contains(location) }
+            guard hit else { continue }
+            switch text.attribute(.link, at: off, effectiveRange: nil) {
+            case let u as URL: return u
+            case let u as NSURL: return u.absoluteURL
+            case let s as String: return URL(string: s)
+            default: continue
+            }
+        }
+        return nil
+    }
+
     public func getURLForTap(_ location: CGPoint) -> URL? {
         // See discussion: https://stackoverflow.com/questions/19318092/how-to-detect-touch-on-nstextattachment/49153247#49153247
 

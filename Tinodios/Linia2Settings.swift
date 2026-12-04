@@ -1246,6 +1246,8 @@ enum Linia2Browser {
 
     /// Ссылка из долгого нажатия (меню сообщения): «Открыть», «Открыть в браузере», «Копировать ссылку».
     static var menuURL: URL?
+    /// Последнее нажатие по тексту сообщения (для тестового крючка): «tap:https», «tap:0», «lp:1»…
+    static var lastHit = "-"
 
     // Тестовый крючок (-l2-uitest): «l2.test.browser» = «inapp=N ext=N shown=0|1 last=<url>».
     // -l2-test-no-external — внешнее открытие http(s) только считается (без запуска Safari).
@@ -1254,7 +1256,7 @@ enum Linia2Browser {
     private(set) static var lastURL = ""
     private static weak var current: SFSafariViewController?
     static var probe: String {
-        "inapp=\(inAppCount) ext=\(externalCount) shown=\(current?.viewIfLoaded?.window != nil ? 1 : 0) last=\(lastURL)"
+        "inapp=\(inAppCount) ext=\(externalCount) shown=\(current?.viewIfLoaded?.window != nil ? 1 : 0) hit=\(lastHit) last=\(lastURL)"
     }
 
     static func isWeb(_ url: URL) -> Bool {
