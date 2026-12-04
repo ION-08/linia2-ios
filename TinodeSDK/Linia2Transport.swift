@@ -1058,6 +1058,31 @@ public enum Linia2CallSigLogic {
     }
 }
 
+/// next30 (features.callGlareMerge): встречный вызов — оба нажали «позвонить» друг другу одновременно. Сервер
+/// принимает первое приглашение, второму отвечает 486 (busy here). У получившего 486 входящий от того же собеседника
+/// не сбрасывается «занято», а принимается автоматически (как в WhatsApp); свой исходящий закрывается тихо.
+public enum Linia2GlareLogic {
+    /// Входящий — встречный: наш исходящий в том же чате ещё без seq (сервер его не принял), входящий — от собеседника.
+    public static func isGlare(outTopic: String, outFrom: String, outSeq: Int, myUid: String?,
+                               inTopic: String, inFrom: String) -> Bool {
+        guard let me = myUid, !me.isEmpty, outFrom == me, !inFrom.isEmpty, inFrom != me else { return false }
+        return outTopic == inTopic && outSeq <= 0
+    }
+
+    /// Отложенный встречный входящий ещё годен для автоответа (не старше `window` с).
+    public static func usable(stashedAt: Date, now: Date = Date(), window: TimeInterval = 8) -> Bool {
+        let age = now.timeIntervalSince(stashedAt)
+        return age >= 0 && age <= window
+    }
+
+    /// 486 по нашему приглашению: «принять встречный» — если он уже есть (или придёт за `wait` с после 486).
+    public static func mergeOnBusy(busyAt: Date?, topic: String, busyTopic: String?, now: Date = Date(), wait: TimeInterval = 3.5) -> Bool {
+        guard let b = busyAt, busyTopic == topic else { return false }
+        let age = now.timeIntervalSince(b)
+        return age >= 0 && age <= wait
+    }
+}
+
 /// Увиденные id сигналов (оба пути) — 60 с.
 public final class Linia2SeenIds {
     private var seen: [String: Date] = [:]

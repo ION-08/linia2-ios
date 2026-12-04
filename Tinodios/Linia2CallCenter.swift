@@ -806,6 +806,9 @@ enum Linia2CallFlags {
     /// next30: без пересогласования посреди разговора — offer-req при stable и идущем медиа / ICE connected не вызывает
     /// ICE restart; повтор того же offer (с точностью до строки o=) — прежний answer. ICE restart — только сторож/переподключение.
     static var noMidCallRenego: Bool { f("callNoMidCallRenego", true) }
+    /// next30: встречный вызов (486 у одного из двоих) — входящий от того же собеседника принимается автоматически,
+    /// свой исходящий закрывается тихо; без входящего — «Собеседник сейчас занят» и закрытие через 2 с.
+    static var glareMerge: Bool { f("callGlareMerge", true) }
     static var audioWatchdog: Bool { f("callAudioWatchdog", true) }
     static var badRttMs: Double { max(100, n("callBadNetRttMs") ?? 400) }
     static var badLossPct: Double { max(1, n("callBadNetLossPct") ?? 5) }
