@@ -874,26 +874,26 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
 
     /// feedFast=true: 200 входящих пачкой — без пропусков, дублей и прыжков позиции; галочки и реакции обновляются.
     func testL1_FeedBurst200Fast() throws {
-        app.launchArguments.append("-l2-feature-on=feedFast")
+        app.launchArguments.append("-l2-feature-on=feedFastV2")
         try feedBurst(fast: true)
     }
 
     /// То же при feedFast=false (старое поведение): без дублей и потерь в загруженном окне, галочки и реакции.
     func testL2_FeedBurst200Legacy() throws {
-        app.launchArguments.append("-l2-feature-off=feedFast")
+        app.launchArguments.append("-l2-feature-off=feedFastV2")
         try feedBurst(fast: false)
     }
 
     /// Старое сообщение за пределами первой страницы: протяжками по краю ленты (как revealMessage в TinodiosUITests)
     /// лента листается к старым, подгрузка истории срабатывает, сообщение появляется (feedFast=true).
     func testL3_ScrollToOlderAndLoadFast() throws {
-        app.launchArguments.append("-l2-feature-on=feedFast")
+        app.launchArguments.append("-l2-feature-on=feedFastV2")
         try scrollToOlder(fast: true)
     }
 
     /// То же при feedFast=false.
     func testL4_ScrollToOlderAndLoadLegacy() throws {
-        app.launchArguments.append("-l2-feature-off=feedFast")
+        app.launchArguments.append("-l2-feature-off=feedFastV2")
         try scrollToOlder(fast: false)
     }
 

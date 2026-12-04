@@ -334,6 +334,8 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
 // MARK: - LINIA2 (1027): features.feedFast
 //  Линия 2.0 (сборка 1027): плавная лента сообщений — features.feedFast (в 1027 по умолчанию выключено,
 //  включается с сервера: app-config.json → features.feedFast = true; в автотестах -l2-feature-on=feedFast).
+//  С 1028 всё ускорение ленты — один ключ features.feedFastV2 (по умолчанию вкл.): старый feedFast=false на сервере
+//  держит выключенным ускорение 1027 (там ошибка короткой ленты) и в этой сборке не читается.
 //
 //  Что делает флаг (при false — прежнее поведение 1:1):
 //   1) кэш размеров пузыря по объекту сообщения + ширине, Dynamic Type, статусу (MessageViewController.l2ContainerSize);
@@ -347,14 +349,14 @@ class MessageViewLayoutAttributes: UICollectionViewLayoutAttributes {
 enum Linia2FeedFast {
     /// Флаг читается при открытии чата (в течение жизни экрана не меняется).
     /// 1027 вышла с выключенным; в next28 по умолчанию снова включено (проверка исправления короткой ленты);
-    /// включается с сервера features.feedFast = true, в автотестах -l2-feature-on=feedFast.
-    static var enabled: Bool { Linia2Config.shared.feature("feedFast", default: true) }
+    /// 1028: ключ features.feedFastV2 (по умолчанию вкл.); в автотестах -l2-feature-on/off=feedFastV2.
+    static var enabled: Bool { Linia2Config.shared.feature("feedFastV2", default: true) }
 
     static let signposter = OSSignposter(subsystem: Bundle.main.bundleIdentifier ?? "linia2", category: "feed")
 
     /// LINIA2 (1028, feedFast2): картинки ленты — уменьшение при декоде (ImageIO / Kingfisher).
     static var downsampleImages: Bool {
-        enabled && Linia2Config.shared.feature("feedFast2", default: true)
+        enabled
     }
 
     /// Декод картинки сразу в размер не больше maxPoints (в точках экрана) — без полного битмапа в памяти.

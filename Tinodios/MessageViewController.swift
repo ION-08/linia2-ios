@@ -290,7 +290,7 @@ class MessageViewController: UIViewController {
     // LINIA2 (1027, features.feedFast): плавная лента (см. MessageViewController+MessageDisplayLogic.swift, «feedFast»).
     lazy var l2FeedFast: Bool = Linia2FeedFast.enabled
     /// LINIA2 (1028, features.feedFast2): автоподгрузка истории за ~3 экрана до верха (вместе с feedFast).
-    lazy var l2FeedFast2: Bool = l2FeedFast && Linia2Config.shared.feature("feedFast2", default: true)
+    lazy var l2FeedFast2: Bool = l2FeedFast   // 1028: тот же ключ features.feedFastV2
     var l2AutoLoadAt = Date.distantPast
     var l2AutoLoadFirstSeq = 0
     /// Тема, в которой отформатирован текст сообщений (cachedContent хранит цвета).
