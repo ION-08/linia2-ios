@@ -44,6 +44,9 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     var linia2Signatures: [String: String] = [:]
     var linia2ArchiveRow: L2ArchiveRow?
     var linia2ArchiveShown = false
+    // LINIA2 (next30, «Архив» как в Telegram): потянули за верх достаточно / жест начался с видимой строкой «Архив».
+    var linia2ArchivePullArmed = false { didSet { if linia2ArchivePullArmed && !oldValue { L2.haptic() } } }
+    var linia2ArchiveDragFromVisible = false
     var linia2Sorting = false
 
     private func setup() {
@@ -153,6 +156,7 @@ class ChatListViewController: UITableViewController, ChatListDisplayLogic {
     /// LINIA2 (1027): hitch прокрутки списка (только палец/инерция).
     override func scrollViewDidScroll(_ scrollView: UIScrollView) {
         Linia2ScrollHitch.shared.didScroll(scrollView, "list")
+        linia2ArchiveDidScroll(scrollView)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
