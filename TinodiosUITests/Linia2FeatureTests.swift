@@ -1603,7 +1603,8 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         sleep(2)
         XCTAssertFalse(app.staticTexts["Введите PIN-код"].exists, "при открытии браузера появился экран PIN")
         screenshot("inapp-browser")
-        done.tap()
+        // Кнопка — в удалённом представлении SFSafariViewController: element.tap() до неё не доходил — нажатие по координате.
+        done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         waitProbe("браузер не закрылся") { browserProbe().contains("shown=0") }
         wait(app.textViews["l2.chat.input"].firstMatch, "чат после закрытия браузера", timeout: 10)
         sleep(1)
@@ -1642,9 +1643,13 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         screenshot("settings-data")
         sw.tap(); sleep(1)
         XCTAssertEqual(sw.value as? String, "0", "переключатель не выключился")
+        // «Данные» открыты без панели вкладок — сначала «Назад».
+        let navBack = app.navigationBars.buttons.element(boundBy: 0)
+        if navBack.exists { navBack.tap(); sleep(1) }
         defer {
             // Вернуть настройку (симулятор общий для следующих тестов).
-            tab("l2.tab.settings").tap(); sleep(1)
+            if any("l2.chat.back").exists { any("l2.chat.back").tap(); sleep(1) }
+            if tab("l2.tab.settings").exists { tab("l2.tab.settings").tap(); sleep(1) }
             if app.staticTexts["Данные"].firstMatch.waitForExistence(timeout: 5) { app.staticTexts["Данные"].firstMatch.tap(); sleep(1) }
             let s2 = app.switches["l2.settings.inAppBrowser"].firstMatch
             if s2.waitForExistence(timeout: 5), (s2.value as? String) == "0" { s2.tap() }
