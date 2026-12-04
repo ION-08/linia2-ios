@@ -44,7 +44,8 @@ extension MessageViewController: MessageCellDelegate {
             return
         }
 
-        UIApplication.shared.open(url)
+        // LINIA2 (next30): http/https — во встроенном браузере (если включён), остальное — как раньше.
+        Linia2Browser.open(url, from: self)
     }
 
     // TODO: remove as unused
@@ -107,6 +108,9 @@ extension MessageViewController: MessageCellDelegate {
 
         // Set up the shared UIMenuController
         var menuItems: [MessageMenuItem] = []
+        // LINIA2 (next30): долгое нажатие на ссылку — «Открыть», «Открыть в браузере», «Копировать ссылку».
+        Linia2Browser.menuURL = cell.linia2LongPressURL.flatMap { Linia2Browser.isWeb($0) ? $0 : nil }
+        cell.linia2LongPressURL = nil
         // L2_MEDIAMENU (1021, как в вебе): у фото — «Копировать» (картинка), «Копировать текст» (подпись), «Сохранить»;
         // у видео/файла — «Сохранить». Сгорающие — без копирования и сохранения.
         let l2Msg = messageSeqIdIndex[cell.seqId].flatMap { $0 < messages.count ? messages[$0] : nil }
@@ -586,5 +590,28 @@ extension MessageViewController {
         for case let cell as MessageCell in collectionView.visibleCells where !cell.linia2VoicePlay.isHidden {
             linia2UpdateVoiceValue(cell)
         }
+    }
+}
+
+// MARK: - LINIA2 (next30): пункты меню ссылки
+
+extension MessageViewController {
+    @objc func linia2OpenLinkInApp(sender: UIMenuController) {
+        guard let url = Linia2Browser.menuURL else { return }
+        Linia2Browser.menuURL = nil
+        Linia2Browser.presentInApp(url, from: self)
+    }
+
+    @objc func linia2OpenLinkExternal(sender: UIMenuController) {
+        guard let url = Linia2Browser.menuURL else { return }
+        Linia2Browser.menuURL = nil
+        Linia2Browser.openExternal(url)
+    }
+
+    @objc func linia2CopyLink(sender: UIMenuController) {
+        guard let url = Linia2Browser.menuURL else { return }
+        Linia2Browser.menuURL = nil
+        UIPasteboard.general.string = url.absoluteString
+        UiUtils.showToast(message: "Ссылка скопирована", level: .info)
     }
 }

@@ -1054,6 +1054,19 @@ extension MessageViewController {
                 actions.append(Linia2MenuAction(id: sel == #selector(unpinMessage(sender:)) ? "unpin" : id, title: t, symbol: sym, destructive: destr, action: sel))
             }
         }
+        // LINIA2 (next30): долгое нажатие на ссылку — пункты ссылки первыми (как в Telegram).
+        if Linia2Browser.menuURL != nil {
+            var link: [Linia2MenuAction] = []
+            if Linia2Browser.featureOn {
+                link.append(Linia2MenuAction(id: "openLink", title: L2T("l2.menu.openLink", "Открыть"), symbol: "safari",
+                                             destructive: false, action: #selector(linia2OpenLinkInApp(sender:))))
+            }
+            link.append(Linia2MenuAction(id: "openLinkExternal", title: L2T("l2.menu.openLinkExternal", "Открыть в браузере"),
+                                         symbol: "arrow.up.forward.app", destructive: false, action: #selector(linia2OpenLinkExternal(sender:))))
+            link.append(Linia2MenuAction(id: "copyLink", title: L2T("l2.menu.copyLink", "Копировать ссылку"), symbol: "link",
+                                         destructive: false, action: #selector(linia2CopyLink(sender:))))
+            actions.insert(contentsOf: link, at: 0)
+        }
         let canReact = cfg.feature("reactions") && seq > 0 && !cell.isDeleted && (messageSeqIdIndex[seq].map { messages[$0].isSynced } ?? false)
         // reactionsV2: есть своя реакция — первым пунктом «Снять реакцию».
         if canReact && Self.l2ReactionsV2, let mine = linia2MyReactions[seq], !mine.isEmpty {

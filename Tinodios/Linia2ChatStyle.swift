@@ -47,7 +47,7 @@ extension ChatListViewController: UITextFieldDelegate {
         NSLayoutConstraint.activate([row.topAnchor.constraint(equalTo: v.topAnchor, constant: 12), row.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -12),
                                      row.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 14), row.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -14)])
         if let url = b.url {
-            v.addAction(UIAction { _ in UIApplication.shared.open(url) }, for: .touchUpInside)
+            v.addAction(UIAction { _ in Linia2Browser.open(url, from: nil) }, for: .touchUpInside)   // LINIA2 (next30)
         }
         v.isAccessibilityElement = true
         v.accessibilityLabel = "Объявление: " + b.text

@@ -1556,6 +1556,116 @@ final class TinodiosUITestsFeatures: Linia2CallTestBase {
         }
         screenshot("chat-list-rows")
     }
+
+    // MARK: - LINIA2 (next30): встроенный браузер для ссылок
+
+    /// Длинная ссылка (2–3 строки пузыря) — центр сообщения гарантированно на ссылке.
+    /// Только цифры в пути — автозамена клавиатуры не трогает; сообщение начинается с заглавной (автозаглавные).
+    private var browserLink: String { "https://example.com/l2b/\(Self.stamp)/0123456789/0123456789/0123456789/0123456789" }
+
+    private func browserProbe() -> String { (any("l2.test.browser").value as? String) ?? "" }
+    private func probeInt(_ key: String) -> Int {
+        for part in browserProbe().split(separator: " ") where part.hasPrefix(key + "=") { return Int(part.dropFirst(key.count + 1)) ?? -1 }
+        return -1
+    }
+
+    private func waitProbe(_ what: String, timeout: TimeInterval = 15, _ ok: () -> Bool) {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end && !ok() { usleep(300_000) }
+        if !ok() { screenshot("НЕТ-" + what) }
+        XCTAssertTrue(ok(), "\(what): \(browserProbe())")
+    }
+
+    /// Нажатие точно в центр рамки (element.tap() для текста сообщения попадал в левый верхний угол — мимо ссылки).
+    private func tapCenter(_ e: XCUIElement) {
+        wait(e, "сообщение со ссылкой", timeout: 10)
+        e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
+
+    private func launchForBrowser() {
+        app.launchArguments += ["-l2-test-no-external", "-l2-feature-on=inAppBrowser"]
+        openPeerChat()
+    }
+
+    /// Ссылка в чате → встроенный браузер (SFSafariViewController, «Готово») → закрыть → снова чат, без экрана PIN.
+    func testB1_LinkOpensInAppBrowser() {
+        launchForBrowser()
+        let link = browserLink
+        send("Ссылка " + link)
+        sleep(1)
+        let inapp0 = probeInt("inapp"), ext0 = probeInt("ext")
+        tapCenter(labelContains(link))
+        waitProbe("встроенный браузер не открылся") { probeInt("inapp") == inapp0 + 1 && browserProbe().contains("shown=1") }
+        XCTAssertEqual(probeInt("ext"), ext0, "ссылка ушла наружу при включённом встроенном браузере")
+        XCTAssertTrue(browserProbe().contains("last=" + link), "открыта не та ссылка: \(browserProbe())")
+        let done = app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Готово'} OR identifier IN {'Done', 'DoneButton'}")).firstMatch
+        wait(done, "кнопка «Готово» встроенного браузера", timeout: 20)
+        sleep(2)
+        XCTAssertFalse(app.staticTexts["Введите PIN-код"].exists, "при открытии браузера появился экран PIN")
+        screenshot("inapp-browser")
+        // Кнопка — в удалённом представлении SFSafariViewController: element.tap() до неё не доходил — нажатие по координате.
+        done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        waitProbe("браузер не закрылся") { browserProbe().contains("shown=0") }
+        wait(app.textViews["l2.chat.input"].firstMatch, "чат после закрытия браузера", timeout: 10)
+        sleep(1)
+        XCTAssertFalse(app.staticTexts["Введите PIN-код"].exists, "после закрытия браузера появился экран PIN")
+        XCTAssertTrue(labelContains(link).exists, "после браузера не видно сообщения со ссылкой")
+        screenshot("after-browser")
+    }
+
+    /// Долгое нажатие на ссылку — «Открыть», «Открыть в браузере», «Копировать ссылку»; «Открыть в браузере» — наружу.
+    /// Настройка «Открывать ссылки во встроенном браузере» выключена — нажатие на ссылку уходит наружу.
+    func testB2_LinkMenuAndSettingOff() {
+        launchForBrowser()
+        let link = browserLink + "/2"
+        send("Ссылка " + link)
+        sleep(1)
+        labelContains(link).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 1.0)
+        wait(any("l2.menu"), "меню сообщения", timeout: 5)
+        for (id, title) in [("l2.menu.openLink", "Открыть"), ("l2.menu.openLinkExternal", "Открыть в браузере"), ("l2.menu.copyLink", "Копировать ссылку")] {
+            let e = wait(any(id), "пункт «\(title)»", timeout: 5)
+            XCTAssertEqual(e.label, title)
+        }
+        screenshot("link-menu")
+        let ext0 = probeInt("ext"), inapp0 = probeInt("inapp")
+        any("l2.menu.openLinkExternal").tap()
+        waitProbe("«Открыть в браузере» не ушло наружу") { probeInt("ext") == ext0 + 1 }
+        XCTAssertEqual(probeInt("inapp"), inapp0, "«Открыть в браузере» открыло встроенный браузер")
+        XCTAssertTrue(browserProbe().contains("last=" + link), "наружу ушла не та ссылка: \(browserProbe())")
+
+        // Выключить настройку: Настройки → Данные (сначала — из чата к списку, иначе вкладка «Чаты» вернёт в чат).
+        sleep(1)
+        if any("l2.chat.back").exists { any("l2.chat.back").tap(); sleep(1) }
+        tab("l2.tab.settings").tap(); sleep(1)
+        wait(app.staticTexts["Данные"].firstMatch, "«Данные» в настройках").tap(); sleep(1)
+        let sw = wait(app.switches["l2.settings.inAppBrowser"].firstMatch, "переключатель встроенного браузера")
+        XCTAssertEqual(sw.value as? String, "1", "по умолчанию встроенный браузер должен быть включён")
+        screenshot("settings-data")
+        sw.tap(); sleep(1)
+        XCTAssertEqual(sw.value as? String, "0", "переключатель не выключился")
+        // «Данные» открыты без панели вкладок — сначала «Назад».
+        let navBack = app.navigationBars.buttons.element(boundBy: 0)
+        if navBack.exists { navBack.tap(); sleep(1) }
+        defer {
+            // Вернуть настройку (симулятор общий для следующих тестов).
+            if any("l2.chat.back").exists { any("l2.chat.back").tap(); sleep(1) }
+            if tab("l2.tab.settings").exists { tab("l2.tab.settings").tap(); sleep(1) }
+            if app.staticTexts["Данные"].firstMatch.waitForExistence(timeout: 5) { app.staticTexts["Данные"].firstMatch.tap(); sleep(1) }
+            let s2 = app.switches["l2.settings.inAppBrowser"].firstMatch
+            if s2.waitForExistence(timeout: 5), (s2.value as? String) == "0" { s2.tap() }
+            let back = app.navigationBars.buttons.element(boundBy: 0)
+            if back.exists { back.tap(); sleep(1) }
+        }
+        openChat(with: peerName)
+        wait(app.textViews["l2.chat.input"].firstMatch, "поле ввода")
+        let ext1 = probeInt("ext"), inapp1 = probeInt("inapp")
+        tapCenter(labelContains(link))
+        waitProbe("при выключенной настройке ссылка не ушла наружу") { probeInt("ext") == ext1 + 1 }
+        sleep(1)
+        XCTAssertEqual(probeInt("inapp"), inapp1, "при выключенной настройке открылся встроенный браузер")
+        XCTAssertTrue(browserProbe().contains("shown=0"), "при выключенной настройке показан встроенный браузер")
+        XCTAssertTrue(app.textViews["l2.chat.input"].firstMatch.exists, "после нажатия на ссылку пропал чат")
+    }
 }
 
 

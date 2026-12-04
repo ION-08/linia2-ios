@@ -49,6 +49,8 @@ class MessageCell: UICollectionViewCell {
 
     var seqId: Int = 0
     var isDeleted: Bool = false
+    /// LINIA2 (next30): ссылка под пальцем при последнем долгом нажатии (меню ссылки).
+    var linia2LongPressURL: URL?
     var timeStamp: Date? = nil
 
     // Player for audio messages.
@@ -233,6 +235,15 @@ class MessageCell: UICollectionViewCell {
     /// Handle tap gesture on contentView and its subviews.
     func handleTapGesture(_ gesture: UIGestureRecognizer) {
         if gesture.isKind(of: UILongPressGestureRecognizer.self) {
+            // LINIA2 (next30): ссылка под пальцем — для пунктов меню ссылки.
+            let at = gesture.location(in: self)
+            if content.frame.contains(convert(at, to: containerView)) {
+                let p = convert(at, to: content)
+                linia2LongPressURL = content.linia2LinkAt(p) ?? content.getURLForTap(p)
+            } else {
+                linia2LongPressURL = nil
+            }
+            Linia2Browser.lastHit = "lp:" + (linia2LongPressURL == nil ? "0" : "1") + ":" + RichTextView.linia2LinkDiag
             delegate?.didLongTap(in: self)
             return
         }
@@ -253,7 +264,11 @@ class MessageCell: UICollectionViewCell {
         case progressView.cancelButton.frame.contains(convert(touchLocation, to: progressView)):
             delegate?.didTapCancelUpload(in: self)
         case content.frame.contains(convert(touchLocation, to: containerView)):
-            let url = content.getURLForTap(convert(touchLocation, to: content))
+            let p = convert(touchLocation, to: content)
+            var url = content.getURLForTap(p)
+            // LINIA2 (next30): ссылка в тексте — через UITextInput (getURLForTap её не находил).
+            if url == nil { url = content.linia2LinkAt(p) }
+            Linia2Browser.lastHit = "tap:" + (url == nil ? "0" : (url!.scheme ?? "?")) + ":" + RichTextView.linia2LinkDiag
             delegate?.didTapContent(in: self, url: url)
         case containerView.frame.contains(touchLocation):
             delegate?.didTapMessage(in: self)

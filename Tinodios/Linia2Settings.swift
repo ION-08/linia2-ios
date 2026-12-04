@@ -254,10 +254,12 @@ final class Linia2SettingsViewController: UIViewController, UITableViewDataSourc
     /// если не выключено features.clearCache=false.
     private var settingsIds: [String] {
         var ids = Linia2Config.shared.menu("settings") ?? Self.kDefaultSettingsMenu
-        if !ids.contains("storage"), Linia2Config.shared.feature("clearCache") {
+        // LINIA2 (next30): в «Данных» и настройка встроенного браузера — пункт нужен, если есть хоть одна функция.
+        let storageUseful = Linia2Config.shared.feature("clearCache") || Linia2Browser.featureOn
+        if !ids.contains("storage"), storageUseful {
             ids.insert("storage", at: ids.firstIndex(of: "about") ?? ids.count)
         }
-        if !Linia2Config.shared.feature("clearCache") { ids.removeAll { $0 == "storage" } }
+        if !storageUseful { ids.removeAll { $0 == "storage" } }
         return ids
     }
     /// LINIA2: таблица работает со «снимком» пунктов, обновляемым только вместе с reloadData. Раньше меню
@@ -1077,7 +1079,7 @@ final class Linia2AboutViewController: UIViewController {
 
     @objc private func openSite() {
         guard let url = Self.siteURL else { return }
-        UIApplication.shared.open(url)
+        Linia2Browser.open(url, from: self)
     }
 
     private func row(_ title: String, _ symbol: String, _ action: Selector) -> L2LinkRow {
@@ -1212,14 +1214,111 @@ enum Linia2Links {
             UiUtils.showToast(message: "Ссылка недоступна. Попробуйте позже.", level: .warning)
             return
         }
-        let scheme = url.scheme?.lowercased() ?? ""
-        if scheme == "http" || scheme == "https", let vc = vc {
-            let safari = SFSafariViewController(url: url)
-            safari.preferredControlTintColor = L2.accent
-            vc.present(safari, animated: true)
+        // Документы (политика, условия) — всегда во встроенном окне, независимо от настройки ссылок.
+        if Linia2Browser.isWeb(url), let vc = vc {
+            Linia2Browser.presentInApp(url, from: vc)
         } else {
             UIApplication.shared.open(url, options: [:], completionHandler: nil)
         }
+    }
+}
+
+// MARK: - LINIA2 (next30): встроенный браузер для ссылок (как в Telegram)
+
+/// http/https — в SFSafariViewController поверх приложения (тема приложения, «Готово», системные «Поделиться» и
+/// «Открыть в Safari»; без режима чтения). Остальные схемы (tel:, mailto:, itms…, liniya2://) и ссылки на звонок
+/// по ссылке (…chat-linia.site/call/<токен>) — как раньше, системным путём.
+/// Выключатели: features.inAppBrowser (сервер, по умолчанию вкл.) — функция целиком; «Настройки → Данные →
+/// Открывать ссылки во встроенном браузере» (локально, по умолчанию вкл.).
+/// SFSafariViewController не делает приложение неактивным — экран PIN при открытии/закрытии не появляется;
+/// «Открыть в Safari» — это уход из приложения (PIN при возврате, как при любом уходе).
+enum Linia2Browser {
+    static let kPref = "l2.links.inAppBrowser"
+
+    /// Сервер разрешил встроенный браузер (features.inAppBrowser, по умолчанию — да).
+    static var featureOn: Bool { Linia2Config.shared.feature("inAppBrowser", default: true) }
+    /// Настройка пользователя (по умолчанию — да).
+    static var userOn: Bool {
+        get { UserDefaults.standard.object(forKey: kPref) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: kPref) }
+    }
+    static var enabled: Bool { featureOn && userOn }
+
+    /// Ссылка из долгого нажатия (меню сообщения): «Открыть», «Открыть в браузере», «Копировать ссылку».
+    static var menuURL: URL?
+    /// Последнее нажатие по тексту сообщения (для тестового крючка): «tap:https», «tap:0», «lp:1»…
+    static var lastHit = "-"
+
+    // Тестовый крючок (-l2-uitest): «l2.test.browser» = «inapp=N ext=N shown=0|1 last=<url>».
+    // -l2-test-no-external — внешнее открытие http(s) только считается (без запуска Safari).
+    private(set) static var inAppCount = 0
+    private(set) static var externalCount = 0
+    private(set) static var lastURL = ""
+    private static weak var current: SFSafariViewController?
+    static var probe: String {
+        "inapp=\(inAppCount) ext=\(externalCount) shown=\(current?.viewIfLoaded?.window != nil ? 1 : 0) hit=\(lastHit) last=\(lastURL)"
+    }
+
+    static func isWeb(_ url: URL) -> Bool {
+        let s = url.scheme?.lowercased() ?? ""
+        return s == "http" || s == "https"
+    }
+
+    /// Ссылки, которые обрабатывает само приложение (звонок по ссылке на своём домене) — не во встроенный браузер.
+    static func isAppLink(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), host == "chat-linia.site" || host.hasSuffix(".chat-linia.site") else { return false }
+        return Linia2GuestLinks.token(from: url) != nil
+    }
+
+    /// Обычное открытие ссылки (нажатие в сообщении, баннер, «О приложении»).
+    static func open(_ url: URL, from vc: UIViewController?) {
+        if isWeb(url), enabled, !isAppLink(url), let top = topmost(from: vc) {
+            presentInApp(url, from: top)
+        } else {
+            openExternal(url)
+        }
+    }
+
+    /// Системным путём (Safari / приложение схемы).
+    static func openExternal(_ url: URL) {
+        externalCount += 1
+        lastURL = url.absoluteString
+        L2Log.event("l2_link_open", ["where": "external", "web": isWeb(url) ? 1 : 0])
+        if isWeb(url) && Linia2TestHook.flag("-l2-test-no-external") { return }
+        UIApplication.shared.open(url, options: [:], completionHandler: nil)
+    }
+
+    /// Встроенный браузер поверх vc (или верхнего показанного над ним экрана).
+    static func presentInApp(_ url: URL, from vc: UIViewController) {
+        guard isWeb(url) else { openExternal(url); return }
+        let presenter = topmost(from: vc) ?? vc
+        if presenter is SFSafariViewController { return }   // двойное нажатие — второй браузер не открываем
+        let cfg = SFSafariViewController.Configuration()
+        cfg.entersReaderIfAvailable = false
+        cfg.barCollapsingEnabled = true
+        let safari = SFSafariViewController(url: url, configuration: cfg)
+        safari.overrideUserInterfaceStyle = Linia2Appearance.interfaceStyle
+        let traits = UITraitCollection(userInterfaceStyle: Linia2Appearance.interfaceStyle == .unspecified
+                                       ? presenter.traitCollection.userInterfaceStyle : Linia2Appearance.interfaceStyle)
+        safari.preferredBarTintColor = L2.surface.resolvedColor(with: traits)
+        safari.preferredControlTintColor = L2.accent.resolvedColor(with: traits)
+        safari.dismissButtonStyle = .done
+        safari.modalPresentationStyle = .fullScreen
+        // Идёт звонок (плашка «Идёт звонок» сверху окна) — панель браузера ниже плашки.
+        if Linia2CallCenter.shared.active != nil {
+            safari.additionalSafeAreaInsets.top = Linia2CallBanner.height
+        }
+        inAppCount += 1
+        lastURL = url.absoluteString
+        current = safari
+        L2Log.event("l2_link_open", ["where": "inapp"])
+        presenter.present(safari, animated: true)
+    }
+
+    private static func topmost(from vc: UIViewController?) -> UIViewController? {
+        guard var top = vc ?? Linia2Root.window?.rootViewController else { return nil }
+        while let p = top.presentedViewController, !p.isBeingDismissed { top = p }
+        return top.viewIfLoaded?.window != nil ? top : nil
     }
 }
 
@@ -1271,19 +1370,57 @@ final class L2LegalTextView: UITextView, UITextViewDelegate {
 // MARK: - Данные: очистка кэша (без выхода из аккаунта, работает и без связи)
 
 final class Linia2StorageViewController: Linia2GroupedTableViewController {
+    /// LINIA2 (next30): «Открывать ссылки во встроенном браузере» (если сервер не выключил features.inAppBrowser).
+    private let browserSwitch = UISwitch()
+    private var showBrowser = false
+    private var showClear = true
+
     override func viewDidLoad() {
         super.viewDidLoad()
         title = L2T("l2.settings.storage", "Данные")
-        groups = [
-            Group(footer: "Удаляются сохранённые на устройстве сообщения, картинки, файлы и видео. Аккаунт, настройки и PIN-код остаются; переписка снова загрузится с сервера при подключении.",
-                  rows: [Row(symbol: "trash.fill", color: L2.danger, title: "Очистить кэш") { [weak self] in self?.confirm() }])
-        ]
+        browserSwitch.onTintColor = L2.accentStrong
+        browserSwitch.accessibilityIdentifier = "l2.settings.inAppBrowser"
+        browserSwitch.addTarget(self, action: #selector(browserChanged), for: .valueChanged)
+        showBrowser = Linia2Browser.featureOn
+        showClear = Linia2Config.shared.feature("clearCache") || !showBrowser
+        var g: [Group] = []
+        if showBrowser {
+            g.append(Group(header: "Ссылки",
+                           footer: "Сайты из сообщений открываются внутри приложения — как в Telegram. Открыть в Safari можно кнопкой в браузере или долгим нажатием на ссылку.",
+                           rows: [Row(symbol: "safari.fill", color: L2.hex(0x5B8DEF), title: L2T("l2.settings.inAppBrowser", "Открывать ссылки во встроенном браузере")) { [weak self] in
+                               guard let self = self else { return }
+                               self.browserSwitch.setOn(!self.browserSwitch.isOn, animated: true)
+                               self.browserChanged()
+                           }]))
+        }
+        if showClear {
+            g.append(Group(footer: "Удаляются сохранённые на устройстве сообщения, картинки, файлы и видео. Аккаунт, настройки и PIN-код остаются; переписка снова загрузится с сервера при подключении.",
+                           rows: [Row(symbol: "trash.fill", color: L2.danger, title: "Очистить кэш") { [weak self] in self?.confirm() }]))
+        }
+        groups = g
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        browserSwitch.setOn(Linia2Browser.userOn, animated: false)
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = super.tableView(tableView, cellForRowAt: indexPath)
-        cell.accessibilityIdentifier = "l2.storage.clear"
+        if showBrowser && indexPath.section == 0 {
+            cell.accessoryView = browserSwitch
+            cell.accessoryType = .none
+            cell.accessibilityIdentifier = "l2.storage.inAppBrowser"
+        } else {
+            cell.accessoryView = nil
+            cell.accessibilityIdentifier = "l2.storage.clear"
+        }
         return cell
+    }
+
+    @objc private func browserChanged() {
+        Linia2Browser.userOn = browserSwitch.isOn
+        L2Log.event("l2_inapp_browser_pref", ["on": browserSwitch.isOn ? 1 : 0])
     }
 
     private func confirm() {

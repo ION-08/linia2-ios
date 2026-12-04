@@ -52,6 +52,14 @@ final class Linia2TestReactView: UIView {
     }
 }
 
+/// «l2.test.browser» — встроенный браузер: «inapp=N ext=N shown=0|1 last=<url>».
+final class Linia2TestBrowserView: UIView {
+    override var accessibilityValue: String? {
+        get { Linia2Browser.probe }
+        set {}
+    }
+}
+
 /// «l2.test.tree» — дерево файлов контейнера до и после стирания (для вложения в отчёт теста).
 final class Linia2TestTreeView: UIView {
     override var accessibilityValue: String? {
@@ -116,6 +124,13 @@ enum Linia2TestHook {
         rv.accessibilityLabel = "test-react"
         rv.backgroundColor = .clear
         box.addSubview(rv)
+        // LINIA2 (next30): «l2.test.browser» — встроенный браузер (Linia2Browser.probe).
+        let bv = Linia2TestBrowserView(frame: w.bounds)
+        bv.isAccessibilityElement = true
+        bv.accessibilityIdentifier = "l2.test.browser"
+        bv.accessibilityLabel = "test-browser"
+        bv.backgroundColor = .clear
+        box.addSubview(bv)
         box.addSubview(Linia2TestFeedView.make(w.bounds))   // LINIA2 (1027): «l2.test.feed» — состояние ленты
         vc.view = box
         w.rootViewController = vc
